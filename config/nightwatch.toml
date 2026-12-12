@@ -4,8 +4,8 @@
 
 [scanner]
 name = "nightwatch-exposure-check"
-contact = "security-scan@example.invalid"   # TODO Benni: set a real contact mailbox
-user_agent = "nightwatch-exposure-check/0.1 (+non-intrusive exposure scan; contact: security-scan@example.invalid)"
+contact = "bennib@mailbox.org"
+user_agent = "nightwatch-exposure-check/0.1 (+non-intrusive exposure scan; contact: bennib@mailbox.org)"
 
 [rate]
 requests_per_second = 2.0   # global ceiling for HTTP / TLS / TCP probes
@@ -19,7 +19,7 @@ product_name = ""           # working name stays blank until Benni decides
 
 [whitelabel]
 company = "Exposure Check"
-contact_block = "E-Mail: security-scan@example.invalid"
+contact_block = "E-Mail: bennib@mailbox.org"
 logo_path = ""              # optional PNG/SVG, embedded inline into the HTML
 
 [llm]
