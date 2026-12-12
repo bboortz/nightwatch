@@ -7,6 +7,7 @@ every CVE finding created here is labelled LIKELY, never confirmed.
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -113,13 +114,62 @@ def nvd_cves(c: Cache, product: str) -> dict[str, float | None]:
         time.sleep(6.5)  # NVD public rate limit: 5 requests / 30 s without API key
     q = urllib.parse.urlencode({"virtualMatchString": match, "resultsPerPage": 200})
     data = c.get_json(key, f"{NVD_URL}?{q}", timeout=90) or {}
+    full = product.partition(" ")[2]
     out = {}
     for v in data.get("vulnerabilities", []):
         cve = v.get("cve", {})
         if cve.get("vulnStatus") == "Rejected":
             continue
+        if not _affects(cve, cpe, full):
+            continue
         out[cve["id"]] = _cvss(cve.get("metrics", {}))
     return out
+
+
+def _vkey(v: str):
+    """Comparable version key: '9.2p1' -> ((1,9),(1,2),(0,'p'),(1,1))."""
+    return tuple((1, int(t)) if t.isdigit() else (0, t) for t in re.findall(r"\d+|[a-z]+", v.lower()))
+
+
+def _affects(cve: dict, cpe: str, version: str) -> bool:
+    """True only if an NVD vulnerable cpeMatch for this product covers `version`.
+
+    NVD's virtualMatchString also returns CVEs whose ranges do not include the
+    version (e.g. nginx 0.x CVEs for 1.26.3); filter them out here.
+    """
+    vk = _vkey(version)
+    base = _vkey(re.sub(r"p\d+$", "", version))
+    for conf in cve.get("configurations", []):
+        for node in conf.get("nodes", []):
+            for m in node.get("cpeMatch", []):
+                parts = m.get("criteria", "").split(":")
+                if not m.get("vulnerable") or len(parts) < 7 or ":".join(parts[3:5]) != cpe:
+                    continue
+                cv, upd = parts[5], parts[6]
+                if cv not in ("*", "-"):
+                    full = cv + (upd if upd not in ("*", "-") else "")
+                    if _vkey(full) == vk or (upd == "*" and _vkey(cv) == base):
+                        return True
+                    # NVD often lists only the feature release (OpenSSH "6.6") for a
+                    # bugfix release ("6.6.1p1"); accept a dotted-prefix match.
+                    cn = _vkey(cv)
+                    if len(cn) >= 2 and len(cn) < len(base) and base[: len(cn)] == cn:
+                        return True
+                    continue
+                lo_i, lo_e = m.get("versionStartIncluding"), m.get("versionStartExcluding")
+                hi_i, hi_e = m.get("versionEndIncluding"), m.get("versionEndExcluding")
+                if not any((lo_i, lo_e, hi_i, hi_e)):
+                    continue  # "all versions" entries are too vague for a report claim
+                if lo_i and vk < _vkey(lo_i):
+                    continue
+                if lo_e and vk <= _vkey(lo_e):
+                    continue
+                if hi_i and vk > _vkey(hi_i):
+                    continue
+                if hi_e and vk >= _vkey(hi_e):
+                    continue
+                return True
+    return False
 
 
 def enrich(cfg: Config, run: dict) -> dict:

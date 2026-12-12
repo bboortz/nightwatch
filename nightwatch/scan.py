@@ -117,14 +117,16 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
         return out, {}
     hdr = r["headers"]
     info = {"url": base + "/", "status": r["status"], "server": hdr.get("server", "")}
+    # Only a 2xx response actually serves page content. Error pages (e.g. 502 from a
+    # dead upstream) and redirects are not evidence for these two findings.
+    serves_content = 200 <= r["status"] < 300
 
     if scheme == "http":
-        loc = hdr.get("location", "")
-        if not (300 <= r["status"] < 400 and loc.startswith("https://")):
+        if serves_content:
             out.append(Finding(
                 check="web.no_https_redirect", area="web", severity="medium", confidence=CONFIRMED,
                 title="Webseite wird unverschlüsselt ausgeliefert", asset=f"{host}:{port}",
-                evidence=f"GET {base}/ -> HTTP {r['status']}, keine Weiterleitung auf https:// (Location: {loc or '—'})",
+                evidence=f"GET {base}/ -> HTTP {r['status']} mit Seiteninhalt, keine Weiterleitung auf https://",
                 why="Ohne Verschlüsselung können Daten unterwegs mitgelesen oder verändert werden.",
                 fix_summary="Alle HTTP-Aufrufe dauerhaft (301) auf HTTPS weiterleiten.",
                 fix_steps=["Im Webserver bzw. Hosting-Panel eine permanente Weiterleitung von http:// auf https:// einrichten.",
@@ -132,7 +134,7 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
                 owner_hint="Webhoster", verify=f"`curl -sI {base}/` zeigt `301` und `Location: https://…`."))
         return out, info
 
-    missing = [h for h in SEC_HEADERS if h not in hdr]
+    missing = [h for h in SEC_HEADERS if h not in hdr] if serves_content else []
     if missing:
         out.append(Finding(
             check="web.headers", area="web", severity="low", confidence=CONFIRMED,

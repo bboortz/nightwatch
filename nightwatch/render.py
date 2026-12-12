@@ -204,8 +204,16 @@ def render(cfg: Config, run: dict) -> str:
     inv = run.get("inventory", {})
     h.append(f"<h2>{escape(t['checked'])}</h2><ul class='checks'>")
     h += [f"<li>{escape(c)}</li>" for c in CHECKS_DE]
-    h.append(f"<li>Geprüfte Hosts: {inv.get('hosts', '–')} · offene Dienste: {inv.get('services', '–')}"
+    skipped = run.get("skipped_private") or []
+    n_hosts = inv.get("hosts")
+    scanned = n_hosts - len(skipped) if isinstance(n_hosts, int) else "–"
+    h.append(f"<li>Gefundene Hosts: {n_hosts if n_hosts is not None else '–'} · davon von außen geprüft: {scanned}"
+             f" · offene Dienste: {inv.get('services', '–')}"
              f" · Anfragen gesamt: {run.get('probes', '–')} (gedrosselt, Scanner-Kennung mit Kontaktadresse)</li>")
+    if skipped:
+        names = ", ".join(s["host"] for s in skipped)
+        h.append(f"<li>Nicht geprüft, weil sie auf private/interne Adressen zeigen: {escape(names)}. "
+                 "Die Namen sind trotzdem öffentlich sichtbar (DNS/Zertifikatslogs) und verraten interne Strukturen.</li>")
     ver = ", ".join(f"{k} {v}" for k, v in {**tools, "nightwatch": run.get("version")}.items() if v)
     if ver:
         h.append(f"<li>Werkzeugversionen: {escape(ver)}</li>")
