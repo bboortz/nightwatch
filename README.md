@@ -1,6 +1,6 @@
 # nightwatch – Exposure Check (prototype)
 
-A throwaway prototype: **one command turns one allowlisted domain into a German HTML report** of prioritized, ticket-ready security findings. The report is 2–3 pages and prints to PDF. `nightwatch` is the working name only.
+A throwaway prototype: **one command turns one allowlisted domain into an HTML report in English and German** of prioritized, ticket-ready security findings. The report is 2–3 pages and prints to PDF. `nightwatch` is the working name only.
 
 > **Reminder:** Benni must notify his employer before adding any paying client.
 
@@ -35,7 +35,8 @@ export NIGHTWATCH_CONFIG=config/local.toml
 
 python3 -m nightwatch run example.de
 #  -> data/example.de/<timestamp>.json   (raw findings)
-#  -> out/example.de.html                (report; print it to PDF from the browser)
+#  -> out/example.de.en.html             (English report, the default; print to PDF from the browser)
+#  -> out/example.de.de.html             (the same report in German)
 ```
 
 The scanners are optional. Without subfinder, discovery uses only crt.sh and DNS. Without testssl.sh, the scan skips the protocol check. The "What was checked" section of the report lists the versions that were used.
@@ -44,13 +45,13 @@ Other commands:
 
 ```bash
 python3 -m nightwatch run example.de --no-enrich          # without NVD/KEV/EPSS (offline)
-python3 -m nightwatch render data/example.de/<ts>.json    # re-render a report only
+python3 -m nightwatch render data/example.de/<ts>.json    # re-render the reports only
 python3 -m nightwatch render new.json --previous old.json # compare: closed findings
 python3 -m nightwatch delete example.de                   # GDPR deletion
 python3 -m unittest                                       # tests (allowlist, rank, render)
 ```
 
-**Rerun after a fix:** `run` compares automatically with the last run of the same domain. Findings that disappeared show up in the report under "Seit dem letzten Scan geschlossen" (closed since the last scan).
+**Rerun after a fix:** `run` compares automatically with the last run of the same domain. Findings that disappeared show up in the report under "Closed since last scan" ("Seit dem letzten Scan geschlossen" in German).
 
 ## Pipeline
 
@@ -62,16 +63,16 @@ Five stages, with one JSON run file passed between them (`nightwatch/`):
 | 2 scan | `scan.py` | ports (remote access/databases/web), web headers, admin pages, `.git`/`.env`, TLS certificate, testssl.sh protocols, SPF/DMARC |
 | 3 enrich | `enrich.py` | NVD (CPE from banner), CISA KEV, FIRST EPSS; cached in `cache/` with the download date |
 | 4 rank | `rank.py` | KEV → remote access/database → EPSS → CVSS → severity; traffic light; top 3–5; closed findings |
-| 5 render | `render.py` | German HTML report, template-only; white-label block from the config |
+| 5 render | `render.py` | one HTML report per language (English + German), template-only; white-label block from the config |
 
-Each finding has a title, asset, evidence, confidence (`confirmed`/`likely`), exploited in the wild, EPSS/CVSS, fix summary, numbered steps, who usually owns the fix, and how to verify the fix (`model.py`).
+Each finding has a title, asset, evidence, confidence (`confirmed`/`likely`), exploited in the wild, EPSS/CVSS, fix summary, numbered steps, who usually owns the fix, and how to verify the fix (`model.py`). The text fields are stored in German with an English version under `i18n.en`; facts (asset, severity, CVEs, scores) are shared, so both reports always say the same thing. A test fails if a scanner finding lacks its English text.
 
 ## Defaults for open questions (Benni can override)
 
 | Question | Choice made | Where to change it |
 | --- | --- | --- |
 | Product name | blank, neutral working name `nightwatch` | `[report].product_name` |
-| Report language | German; a few labels also in English | `[report].language = "en"` |
+| Report language | **English by default, every report also in German** (Benni, 2026-12-12) | `[report].languages = ["en", "de"]`; first entry = default; `["de"]` for German only |
 | Delivery format | HTML file → PDF via the browser, no portal or feed | – |
 | Hosting | local only; paths and config are relative, so a later homelab/cron run works unchanged | `NIGHTWATCH_CONFIG`, `[paths]` |
 | Unattended operation | assumed for later: no interactive prompts, exit codes 0/2 | – |
@@ -80,7 +81,7 @@ Each finding has a title, asset, evidence, confidence (`confirmed`/`likely`), ex
 
 ## Sample report
 
-[`samples/`](samples/) contains the sample report for one of Benni's own domains (see below for its status).
+[`samples/`](samples/) contains the sample report for one of Benni's own domains, in English and German (see below for its status).
 
 ## Known limits of the prototype
 

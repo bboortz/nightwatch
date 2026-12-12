@@ -1,4 +1,4 @@
-"""One command: domain -> JSON findings -> German HTML report.
+"""One command: domain -> JSON findings -> HTML report (English + German by default).
 
     python -m nightwatch run example.de            # all five stages
     python -m nightwatch render data/example.de/<ts>.json   # re-render only
@@ -42,7 +42,7 @@ def cmd_run(cfg, args) -> int:
 
     print(f"[1/5] discover {consent.domain}", file=sys.stderr)
     disc = discover(cfg, consent)
-    print(f"      {len(disc['hosts'])} Hosts", file=sys.stderr)
+    print(f"      {len(disc['hosts'])} hosts", file=sys.stderr)
     print("[2/5] scan", file=sys.stderr)
     sc = scan(cfg, consent, disc)
     run = {
@@ -63,14 +63,17 @@ def cmd_run(cfg, args) -> int:
     out_json = _runs_dir(cfg, consent.domain) / f"{ts.replace(':', '')}.json"
     save_run(run, out_json)
     print("[5/5] render", file=sys.stderr)
-    html = _render(cfg, run, args.out or (Path(cfg.paths["data_dir"]).parent / "out" / f"{consent.domain}.html"))
-    print(f"Findings: {out_json}\nBericht:  {html}\nDauer:    {run['duration_s']} s")
+    reports = _render(cfg, run, args.out or (Path(cfg.paths["data_dir"]).parent / "out" / f"{consent.domain}.html"))
+    print(f"Findings: {out_json}")
+    for r in reports:
+        print(f"Report:   {r}")
+    print(f"Duration: {run['duration_s']} s")
     return 0
 
 
-def _render(cfg, run, out) -> Path:
-    from .render import write_report
-    return write_report(cfg, run, out)
+def _render(cfg, run, out) -> list[Path]:
+    from .render import write_reports
+    return write_reports(cfg, run, out)
 
 
 def cmd_render(cfg, args) -> int:
@@ -79,7 +82,8 @@ def cmd_render(cfg, args) -> int:
         from .rank import rank
         run = rank(run, load_run(args.previous))
     out = args.out or Path(args.run_file).with_suffix(".html")
-    print(_render(cfg, run, out))
+    for r in _render(cfg, run, out):
+        print(r)
     return 0
 
 
@@ -87,32 +91,32 @@ def cmd_delete(cfg, args) -> int:
     d = _runs_dir(cfg, args.domain.strip().lower())
     if d.exists():
         shutil.rmtree(d)
-        print(f"Gelöscht: {d}")
+        print(f"Deleted: {d}")
     else:
-        print(f"Keine gespeicherten Ergebnisse für {args.domain}")
+        print(f"No stored results for {args.domain}")
     return 0
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="nightwatch", description="Exposure Check (Prototyp)")
-    ap.add_argument("--config", help="Konfigurationsdatei (Standard: $NIGHTWATCH_CONFIG oder config/nightwatch.toml)")
+    ap = argparse.ArgumentParser(prog="nightwatch", description="Exposure Check (prototype)")
+    ap.add_argument("--config", help="config file (default: $NIGHTWATCH_CONFIG or config/nightwatch.toml)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run", help="Domain scannen und Bericht erzeugen")
+    r = sub.add_parser("run", help="scan a domain and build the reports")
     r.add_argument("domain")
-    r.add_argument("--out", help="Pfad für den HTML-Bericht")
-    r.add_argument("--no-enrich", action="store_true", help="NVD/KEV/EPSS überspringen (offline)")
-    rr = sub.add_parser("render", help="Bericht aus gespeicherter JSON-Datei neu erzeugen")
+    r.add_argument("--out", help="report path; a language suffix is added (x.html -> x.en.html, x.de.html)")
+    r.add_argument("--no-enrich", action="store_true", help="skip NVD/KEV/EPSS (offline)")
+    rr = sub.add_parser("render", help="rebuild the reports from a saved JSON file")
     rr.add_argument("run_file")
-    rr.add_argument("--previous", help="frühere JSON-Datei zum Vergleich (geschlossene Funde)")
+    rr.add_argument("--previous", help="earlier JSON file to compare against (closed findings)")
     rr.add_argument("--out")
-    d = sub.add_parser("delete", help="gespeicherte Ergebnisse einer Domain löschen (DSGVO)")
+    d = sub.add_parser("delete", help="delete stored results for a domain (GDPR)")
     d.add_argument("domain")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     try:
         return {"run": cmd_run, "render": cmd_render, "delete": cmd_delete}[args.cmd](cfg, args)
     except NotAllowed as e:
-        print(f"ABGELEHNT: {e}", file=sys.stderr)
+        print(f"REFUSED: {e}", file=sys.stderr)
         return 2
 
 

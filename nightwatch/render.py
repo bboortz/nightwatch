@@ -1,4 +1,6 @@
-"""Stage 5 – render the German HTML report (prints to 2-3 PDF pages).
+"""Stage 5 – render the HTML report in every configured language (prints to 2-3 PDF pages).
+
+Default: English and German (`[report].languages = ["en", "de"]`), one file each.
 
 Template-only by design: every sentence is either fixed template text or a
 field of a finding. The optional language-model rewording hook (`[llm]`) may
@@ -12,7 +14,7 @@ from html import escape
 from pathlib import Path
 
 from .config import Config
-from .model import CONFIRMED, Finding
+from .model import CONFIRMED, Finding, localized
 
 L = {
     "de": {
@@ -36,6 +38,22 @@ L = {
         "aged": "Ergebnisse gelten für den Scan-Zeitpunkt und veralten innerhalb weniger Tage.",
         "sev": {"high": "hoch", "medium": "mittel", "low": "niedrig", "info": "Info"},
         "col": ("Bereich", "Fund", "System", "Schwere", "Sicherheit"),
+        "checks": [
+            "Inventar: Zertifikatstransparenz (crt.sh), passive Subdomain-Suche (subfinder), DNS-Abfragen",
+            "Offene Ports: TCP-Verbindungsaufbau zu ausgewählten Fernzugriffs-, Datenbank- und Webports, nur freiwillig gesendete Banner gelesen",
+            "Web: wenige harmlose GET-Anfragen je Host (Sicherheits-Header, Admin-Seiten, .git/.env)",
+            "TLS/Zertifikate: Handshake, Ablaufdatum, Gültigkeit, Protokollversionen (testssl.sh)",
+            "Mail: SPF, DMARC (DNS); DKIM nur, wenn ein Selektor bekannt ist",
+            "Bekannte Schwachstellen: NVD, CISA-KEV-Liste, EPSS-Werte (lokal zwischengespeichert)",
+        ],
+        "inv": ("Gefundene Hosts: {hosts} · davon von außen geprüft: {scanned} · offene Dienste: {services}"
+                " · Anfragen gesamt: {probes} (gedrosselt, Scanner-Kennung mit Kontaktadresse)"),
+        "skipped": ("Nicht geprüft, weil sie auf private/interne Adressen zeigen: {names}. "
+                    "Die Namen sind trotzdem öffentlich sichtbar (DNS/Zertifikatslogs) und verraten interne Strukturen."),
+        "tools": "Werkzeugversionen", "sources": "Datenquellen", "as_of": "Stand",
+        "footer": ("Scan-Zeitpunkt: {ts}. Ergebnisse wurden ausschließlich mit nicht-invasiven Prüfungen und mit "
+                   "Einwilligung ({consent}) erhoben. Vertraulich."),
+        "name": "Deutsch",
     },
     "en": {
         "title": "Exposure Check – Report", "domain": "Domain", "date": "Scan date",
@@ -55,17 +73,35 @@ L = {
         "aged": "Results reflect the scan date and age within days.",
         "sev": {"high": "high", "medium": "medium", "low": "low", "info": "info"},
         "col": ("Area", "Finding", "System", "Severity", "Confidence"),
+        "checks": [
+            "Inventory: certificate transparency (crt.sh), passive subdomain search (subfinder), DNS lookups",
+            "Open ports: TCP connects to selected remote-access, database and web ports; only banners the service sends by itself are read",
+            "Web: a few harmless GET requests per host (security headers, admin pages, .git/.env)",
+            "TLS/certificates: handshake, expiry date, validity, protocol versions (testssl.sh)",
+            "Mail: SPF, DMARC (DNS); DKIM only if a selector is known",
+            "Known vulnerabilities: NVD, CISA KEV list, EPSS scores (cached locally)",
+        ],
+        "inv": ("Hosts found: {hosts} · checked from outside: {scanned} · open services: {services}"
+                " · total requests: {probes} (rate-limited, scanner user agent with contact address)"),
+        "skipped": ("Not checked because they point to private/internal addresses: {names}. "
+                    "The names are still publicly visible (DNS/certificate logs) and reveal internal structure."),
+        "tools": "Tool versions", "sources": "Data sources", "as_of": "as of",
+        "footer": ("Scan time: {ts}. Results were collected only with non-intrusive checks and with "
+                   "consent ({consent}). Confidential."),
+        "name": "English",
     },
 }
 
-CHECKS_DE = [
-    "Inventar: Zertifikatstransparenz (crt.sh), passive Subdomain-Suche (subfinder), DNS-Abfragen",
-    "Offene Ports: TCP-Verbindungsaufbau zu ausgewählten Fernzugriffs-, Datenbank- und Webports, nur freiwillig gesendete Banner gelesen",
-    "Web: wenige harmlose GET-Anfragen je Host (Sicherheits-Header, Admin-Seiten, .git/.env)",
-    "TLS/Zertifikate: Handshake, Ablaufdatum, Gültigkeit, Protokollversionen (testssl.sh)",
-    "Mail: SPF, DMARC (DNS); DKIM nur, wenn ein Selektor bekannt ist",
-    "Bekannte Schwachstellen: NVD, CISA-KEV-Liste, EPSS-Werte (lokal zwischengespeichert)",
-]
+DEFAULT_LANGUAGES = ("en", "de")
+
+
+def languages(cfg: Config) -> list[str]:
+    """Configured report languages, default language first. Unknown codes are dropped."""
+    langs = cfg.report.get("languages") or [cfg.report.get("language") or DEFAULT_LANGUAGES[0]]
+    if isinstance(langs, str):
+        langs = [langs]
+    out = [lg for lg in dict.fromkeys(langs) if lg in L]
+    return out or list(DEFAULT_LANGUAGES)
 
 CSS = """
 @page{size:A4;margin:14mm 14mm 16mm}
@@ -86,6 +122,8 @@ pre{background:#f7fafc;padding:3px 5px;margin:0;border-radius:3px}
 table{border-collapse:collapse;width:100%;font-size:8.8pt}th,td{border-bottom:1px solid #e2e8f0;padding:3px 4px;text-align:left;vertical-align:top}
 th{background:#f4f6f8}ul.checks{font-size:9pt;margin:4px 0;padding-left:18px}
 footer{font-size:8pt;color:#718096;margin-top:12px;border-top:1px solid #e2e8f0;padding-top:4px}
+.langs{font-size:8.5pt;margin-top:4px}.langs a{color:#2b6cb0}
+@media print{.langs{display:none}}
 @media print{h2{break-after:avoid}.ticket{page-break-inside:avoid}}
 """
 
@@ -148,10 +186,11 @@ def _llm_wording(cfg: Config, findings: list[Finding]) -> None:
         return
 
 
-def render(cfg: Config, run: dict) -> str:
-    lang = cfg.report.get("language", "de")
-    t = L.get(lang, L["de"])
-    findings = [Finding(**f) if isinstance(f, dict) else f for f in run["findings"]]
+def render(cfg: Config, run: dict, lang: str | None = None, alternates: dict[str, str] | None = None) -> str:
+    """Render one report. `alternates` maps other language codes to relative links."""
+    lang = lang if lang in L else languages(cfg)[0]
+    t = L[lang]
+    findings = [localized(Finding(**f) if isinstance(f, dict) else f, lang) for f in run["findings"]]
     _llm_wording(cfg, findings)
     by_id = {f.id: f for f in findings}
     top = [by_id[i] for i in run.get("top", []) if i in by_id]
@@ -168,6 +207,10 @@ def render(cfg: Config, run: dict) -> str:
              f' · {escape(t["date"])}: <b>{escape(run.get("scan_date", "")[:10])}</b></div></div>'
              f'<div class="wl">{_logo(cfg)}<div><b>{escape(wl.get("company", ""))}</b></div>'
              f'{escape(wl.get("contact_block", ""))}</div></header>')
+    if alternates:
+        h.append('<div class="langs">' + " · ".join(
+            f'<a href="{escape(href)}" hreflang="{escape(lg)}">{escape(L[lg]["name"])}</a>'
+            for lg, href in alternates.items() if lg in L) + "</div>")
     h.append(f'<div class="light"><span class="dot {light}"></span><div><b>{escape(t["light"][light])}</b><br>'
              f'{escape(t["summary_n"].format(n=urgent) if urgent else t["summary_0"])}</div></div>')
 
@@ -196,39 +239,47 @@ def render(cfg: Config, run: dict) -> str:
 
     if run.get("closed"):
         h.append(f"<h2>{escape(t['closed'])}</h2><ul>")
-        h += [f"<li>✔ {_md(c['title'])} – <code>{escape(c['asset'])}</code></li>" for c in run["closed"]]
+        h += [f"<li>✔ {_md(((c.get('i18n') or {}).get(lang) or {}).get('title') or c['title'])} – "
+              f"<code>{escape(c['asset'])}</code></li>" for c in run["closed"]]
         h.append("</ul>")
 
     tools = run.get("tools", {}) or {}
     ds = run.get("data_sources", {}) or {}
     inv = run.get("inventory", {})
     h.append(f"<h2>{escape(t['checked'])}</h2><ul class='checks'>")
-    h += [f"<li>{escape(c)}</li>" for c in CHECKS_DE]
+    h += [f"<li>{escape(c)}</li>" for c in t["checks"]]
     skipped = run.get("skipped_private") or []
     n_hosts = inv.get("hosts")
     scanned = n_hosts - len(skipped) if isinstance(n_hosts, int) else "–"
-    h.append(f"<li>Gefundene Hosts: {n_hosts if n_hosts is not None else '–'} · davon von außen geprüft: {scanned}"
-             f" · offene Dienste: {inv.get('services', '–')}"
-             f" · Anfragen gesamt: {run.get('probes', '–')} (gedrosselt, Scanner-Kennung mit Kontaktadresse)</li>")
+    h.append("<li>" + escape(t["inv"].format(hosts=n_hosts if n_hosts is not None else "–", scanned=scanned,
+                                             services=inv.get("services", "–"), probes=run.get("probes", "–"))) + "</li>")
     if skipped:
         names = ", ".join(s["host"] for s in skipped)
-        h.append(f"<li>Nicht geprüft, weil sie auf private/interne Adressen zeigen: {escape(names)}. "
-                 "Die Namen sind trotzdem öffentlich sichtbar (DNS/Zertifikatslogs) und verraten interne Strukturen.</li>")
+        h.append(f"<li>{escape(t['skipped'].format(names=names))}</li>")
     ver = ", ".join(f"{k} {v}" for k, v in {**tools, "nightwatch": run.get("version")}.items() if v)
     if ver:
-        h.append(f"<li>Werkzeugversionen: {escape(ver)}</li>")
-    dsl = ", ".join(f"{k.upper()} Stand {v.get('date') or '–'}" for k, v in ds.items())
+        h.append(f"<li>{escape(t['tools'])}: {escape(ver)}</li>")
+    dsl = ", ".join(f"{k.upper()} {t['as_of']} {v.get('date') or '–'}" for k, v in ds.items())
     if dsl:
-        h.append(f"<li>Datenquellen: {escape(dsl)}</li>")
+        h.append(f"<li>{escape(t['sources'])}: {escape(dsl)}</li>")
     h.append(f"</ul><p class='meta'>{escape(t['not_checked'])}</p>")
-    h.append(f"<footer>{escape(t['aged'])} Scan-Zeitpunkt: {escape(run.get('scan_date', ''))}. "
-             f"Ergebnisse wurden ausschließlich mit nicht-invasiven Prüfungen und mit Einwilligung "
-             f"({escape(run.get('consent_reference', ''))}) erhoben. Vertraulich.</footer></body></html>")
+    h.append(f"<footer>{escape(t['aged'])} "
+             f"{escape(t['footer'].format(ts=run.get('scan_date', ''), consent=run.get('consent_reference', '')))}"
+             "</footer></body></html>")
     return "\n".join(h)
 
 
-def write_report(cfg: Config, run: dict, out: str | Path) -> Path:
+def report_paths(cfg: Config, out: str | Path) -> dict[str, Path]:
+    """`out/x.html` -> {"en": out/x.en.html, "de": out/x.de.html} (one file per configured language)."""
     p = Path(out)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(render(cfg, run), encoding="utf-8")
-    return p
+    stem = p.name[:-5] if p.name.endswith(".html") else p.name
+    return {lg: p.with_name(f"{stem}.{lg}.html") for lg in languages(cfg)}
+
+
+def write_reports(cfg: Config, run: dict, out: str | Path) -> list[Path]:
+    paths = report_paths(cfg, out)
+    for lg, p in paths.items():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        alt = {o: q.name for o, q in paths.items()} if len(paths) > 1 else None
+        p.write_text(render(cfg, run, lg, alt), encoding="utf-8")
+    return list(paths.values())

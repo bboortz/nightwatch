@@ -56,9 +56,9 @@ class Config:
 def normalize_domain(domain: str) -> str:
     d = (domain or "").strip().lower().rstrip(".")
     if d.startswith(("http://", "https://")) or "/" in d or ":" in d:
-        raise NotAllowed(f"Ungültige Domain-Angabe (nur Domainname, keine URL): {domain!r}")
+        raise NotAllowed(f"Invalid domain input (domain name only, no URL): {domain!r}")
     if not _DOMAIN_RE.match(d):
-        raise NotAllowed(f"Ungültiger Domainname: {domain!r}")
+        raise NotAllowed(f"Invalid domain name: {domain!r}")
     return d
 
 
@@ -103,11 +103,28 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         allowlist=allow,
         scanner=scanner,
         rate=rate,
-        report={"language": "de", **raw.get("report", {})},
+        report=_report(raw.get("report", {})),
         whitelabel=raw.get("whitelabel", {}),
         llm={"enabled": False, **raw.get("llm", {})},
         paths=paths,
     )
+
+
+def _report(r: dict) -> dict:
+    """Report settings. Default: English first, every report also in German.
+
+    `languages` lists all output languages (first = default); a lone legacy
+    `language` key still works and means "only this language".
+    """
+    out = dict(r)
+    langs = out.get("languages")
+    if not langs:
+        langs = [out["language"]] if out.get("language") else ["en", "de"]
+    if isinstance(langs, str):
+        langs = [langs]
+    out["languages"] = list(dict.fromkeys(langs))
+    out["language"] = out["languages"][0]
+    return out
 
 
 def require_allowed(cfg: Config, domain: str) -> Consent:
@@ -120,8 +137,8 @@ def require_allowed(cfg: Config, domain: str) -> Consent:
     consent = cfg.allowlist.get(d)
     if consent is None:
         raise NotAllowed(
-            f"{d} steht nicht in der Allowlist ({cfg.path}). Ohne schriftliche Einwilligung "
-            "mit Referenz wird nicht gescannt."
+            f"{d} is not in the allowlist ({cfg.path}). Without written consent with a "
+            "reference, nothing is scanned."
         )
     return consent
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 CONFIRMED = "confirmed"
@@ -16,7 +16,7 @@ AREAS = ("services", "web", "mail", "certificates", "vulnerabilities", "discover
 class Finding:
     check: str                 # e.g. "ports.remote_access", "web.headers"
     area: str                  # one of AREAS
-    title: str                 # plain-language German title
+    title: str                 # plain-language title (base text is German; see i18n)
     asset: str                 # host or host:port
     evidence: str              # raw proof from the scan
     confidence: str            # CONFIRMED or LIKELY (banner-based => LIKELY)
@@ -32,6 +32,7 @@ class Finding:
     cves: list[str] = field(default_factory=list)
     remote_access: bool = False
     product: str | None = None   # banner product/version for enrichment, e.g. "OpenSSH 8.2p1"
+    i18n: dict = field(default_factory=dict)  # {"en": {"title": ..., "why": ..., ...}} overrides per language
     id: str = ""
 
     def __post_init__(self):
@@ -39,6 +40,18 @@ class Finding:
             raise ValueError(f"bad confidence {self.confidence!r}")
         if not self.id:
             self.id = finding_id(self.check, self.asset, self.title)
+
+
+TEXT_FIELDS = ("title", "evidence", "why", "fix_summary", "fix_steps", "owner_hint", "verify")
+
+
+def localized(f: Finding, lang: str) -> Finding:
+    """Copy of `f` with the text fields of `lang` applied. Base text (German) is the fallback.
+
+    Only wording changes; facts (asset, severity, CVEs, scores, id) are shared by all languages.
+    """
+    over = {k: v for k, v in (f.i18n or {}).get(lang, {}).items() if k in TEXT_FIELDS and v}
+    return replace(f, **over) if over else f
 
 
 def finding_id(check: str, asset: str, discriminator: str = "") -> str:

@@ -48,6 +48,8 @@ def rank(run: dict, previous: dict | None = None, top_n: int = 5) -> dict:
         for pf in previous.get("findings", []):
             if pf["id"] not in now:
                 closed.append({"id": pf["id"], "title": pf["title"], "asset": pf["asset"],
-                               "since": previous.get("scan_date")})
+                               "since": previous.get("scan_date"),
+                               "i18n": {lg: {"title": v["title"]} for lg, v in (pf.get("i18n") or {}).items()
+                                        if v.get("title")}})
     run["closed"] = closed
     return run

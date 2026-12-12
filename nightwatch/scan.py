@@ -22,7 +22,7 @@ from .net import Prober
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# port -> (service label, remote-access/database?, owner hint)
+# port -> (service label, remote-access/database?, owner hint) – German base text
 PORTS = {
     21: ("FTP", True, "Server-/Hosting-Admin"),
     22: ("SSH", True, "Server-Admin"),
@@ -42,6 +42,17 @@ PORTS = {
     10443: ("VPN-/Firewall-Portal", True, "Firewall-Admin"),
     27017: ("MongoDB", True, "Datenbank-/Firewall-Admin"),
 }
+# English label / owner hint per port (same order as PORTS)
+PORTS_EN = {
+    21: ("FTP", "Server/hosting admin"), 22: ("SSH", "Server admin"), 23: ("Telnet", "Network/firewall admin"),
+    80: ("HTTP", "Web host"), 443: ("HTTPS", "Web host"), 445: ("SMB (Windows file sharing)", "Firewall admin"),
+    1433: ("Microsoft SQL Server", "Database/firewall admin"), 3306: ("MySQL/MariaDB", "Database/firewall admin"),
+    3389: ("RDP (Windows Remote Desktop)", "Firewall admin"), 5432: ("PostgreSQL", "Database/firewall admin"),
+    5900: ("VNC (remote control)", "Firewall admin"), 6379: ("Redis", "Database/firewall admin"),
+    8080: ("HTTP (alternate)", "Web host"), 8443: ("HTTPS (alternate)", "Web host"),
+    9200: ("Elasticsearch", "Database/firewall admin"), 10443: ("VPN/firewall portal", "Firewall admin"),
+    27017: ("MongoDB", "Database/firewall admin"),
+}
 BANNER_PORTS = {21, 22, 25}
 SEC_HEADERS = {
     "strict-transport-security": "erzwingt HTTPS im Browser (HSTS)",
@@ -49,10 +60,17 @@ SEC_HEADERS = {
     "x-content-type-options": "verhindert falsche Interpretation von Dateitypen",
     "x-frame-options": "verhindert Einbettung der Seite in fremde Seiten (Clickjacking)",
 }
+SEC_HEADERS_EN = {
+    "strict-transport-security": "forces HTTPS in the browser (HSTS)",
+    "content-security-policy": "limits which scripts the page may load",
+    "x-content-type-options": "stops browsers from misreading file types",
+    "x-frame-options": "stops other sites from embedding the page (clickjacking)",
+}
 SENSITIVE_PATHS = {
     "/.git/HEAD": (re.compile(rb"^ref: refs/"), "Git-Repository"),
     "/.env": (re.compile(rb"(?m)^[A-Z_]{3,}=\S"), "Umgebungsdatei (.env)"),
 }
+SENSITIVE_EN = {"/.git/HEAD": "Git repository", "/.env": "Environment file (.env)"}
 ADMIN_PATHS = ("/wp-login.php", "/administrator/", "/phpmyadmin/", "/admin/")
 
 
@@ -62,9 +80,13 @@ def _now() -> str:
 
 def _remote_finding(host, port, label, owner, banner, product):
     conf = CONFIRMED
-    ev = f"{_now()}: TCP-Verbindung zu {host}:{port} aus dem Internet erfolgreich."
+    now = _now()
+    ev = f"{now}: TCP-Verbindung zu {host}:{port} aus dem Internet erfolgreich."
+    ev_en = f"{now}: TCP connection to {host}:{port} from the internet succeeded."
     if banner:
         ev += f" Dienst meldet sich mit: {banner[:120]!r}"
+        ev_en += f" Service greeting: {banner[:120]!r}"
+    label_en, owner_en = PORTS_EN.get(port, (label, owner))
     return Finding(
         check="ports.remote_access", area="services", severity="high", remote_access=True,
         title=f"{label} ist aus dem Internet erreichbar",
@@ -79,6 +101,16 @@ def _remote_finding(host, port, label, owner, banner, product):
         ],
         owner_hint=owner,
         verify=f"Von einem externen Anschluss (z. B. Mobilfunk): `nc -vz -w 3 {host} {port}` muss fehlschlagen.",
+        i18n={"en": dict(
+            title=f"{label_en} is reachable from the internet", evidence=ev_en,
+            why="Remote access and databases are among the most common entry points in attacks on small companies.",
+            fix_summary=f"Allow {label_en} only via VPN or from fixed source IP addresses.",
+            fix_steps=[f"Check whether {label_en} on {host} needs to be reachable from outside at all.",
+                       f"If not: close port {port} for inbound connections in the firewall or at the hosting provider.",
+                       "If it does: restrict access to the VPN or a fixed list of source IP addresses.",
+                       "Review the credentials and turn on multi-factor sign-in where possible."],
+            owner_hint=owner_en,
+            verify=f"From an outside connection (e.g. mobile data): `nc -vz -w 3 {host} {port}` must fail.")},
     )
 
 
@@ -131,7 +163,15 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
                 fix_summary="Alle HTTP-Aufrufe dauerhaft (301) auf HTTPS weiterleiten.",
                 fix_steps=["Im Webserver bzw. Hosting-Panel eine permanente Weiterleitung von http:// auf https:// einrichten.",
                            "Danach HSTS-Header setzen (siehe Sicherheits-Header)."],
-                owner_hint="Webhoster", verify=f"`curl -sI {base}/` zeigt `301` und `Location: https://…`."))
+                owner_hint="Webhoster", verify=f"`curl -sI {base}/` zeigt `301` und `Location: https://…`.",
+                i18n={"en": dict(
+                    title="Website is served unencrypted",
+                    evidence=f"GET {base}/ -> HTTP {r['status']} with page content, no redirect to https://",
+                    why="Without encryption, data can be read or changed on the way.",
+                    fix_summary="Permanently redirect (301) all HTTP requests to HTTPS.",
+                    fix_steps=["Set up a permanent redirect from http:// to https:// in the web server or hosting panel.",
+                               "Then set the HSTS header (see security headers)."],
+                    owner_hint="Web host", verify=f"`curl -sI {base}/` shows `301` and `Location: https://…`.")}))
         return out, info
 
     missing = [h for h in SEC_HEADERS if h not in hdr] if serves_content else []
@@ -145,7 +185,16 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
             fix_steps=[f"Header `{h}` setzen – {SEC_HEADERS[h]}." for h in missing]
                       + ["Seite danach einmal komplett durchklicken, da eine zu strenge Content-Security-Policy Funktionen blockieren kann."],
             owner_hint="Webhoster / Webagentur",
-            verify=f"`curl -sI {base}/` listet die Header {', '.join(missing)}."))
+            verify=f"`curl -sI {base}/` listet die Header {', '.join(missing)}.",
+            i18n={"en": dict(
+                title="Website security headers are missing",
+                evidence=f"GET {base}/ -> HTTP {r['status']}; missing: {', '.join(missing)}",
+                why="These headers are a cheap extra layer of protection against common browser attacks.",
+                fix_summary="Add the missing security headers in the web server.",
+                fix_steps=[f"Set header `{h}` – {SEC_HEADERS_EN[h]}." for h in missing]
+                          + ["Click through the whole site afterwards; a too-strict Content-Security-Policy can block features."],
+                owner_hint="Web host / web agency",
+                verify=f"`curl -sI {base}/` lists the headers {', '.join(missing)}.")}))
 
     prod = _server_product(hdr.get("server", "")) or _server_product(hdr.get("x-powered-by", ""))
     if prod:
@@ -164,7 +213,17 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
                            "Alle darin enthaltenen Passwörter und Schlüssel als kompromittiert behandeln und ändern.",
                            "Deployment so umstellen, dass solche Dateien nicht mehr auf den Server gelangen."],
                 owner_hint="Webagentur / Entwickler",
-                verify=f"`curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` liefert 403 oder 404."))
+                verify=f"`curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` liefert 403 oder 404.",
+                i18n={"en": dict(
+                    title=f"{SENSITIVE_EN[path]} is publicly downloadable",
+                    evidence=f"GET {base}{path} -> HTTP 200, content matches a {SENSITIVE_EN[path].lower()} (content not stored).",
+                    why="Such files often contain passwords, keys or the site's source code.",
+                    fix_summary=f"Block access to {path} and replace any credentials it contains.",
+                    fix_steps=[f"Remove the file or directory {path} from the web server, or block it in the configuration.",
+                               "Treat every password and key in it as compromised and change them.",
+                               "Change the deployment so such files no longer reach the server."],
+                    owner_hint="Web agency / developer",
+                    verify=f"`curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` returns 403 or 404.")}))
 
     for path in ADMIN_PATHS:
         rr = p.http_get(base + path, max_bytes=2048)
@@ -179,7 +238,17 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
                            "Mehr-Faktor-Anmeldung für alle Admin-Konten aktivieren.",
                            "Begrenzung fehlgeschlagener Anmeldeversuche aktivieren."],
                 owner_hint="Webagentur / Webhoster",
-                verify=f"Von einer fremden IP: `curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` liefert 403."))
+                verify=f"Von einer fremden IP: `curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` liefert 403.",
+                i18n={"en": dict(
+                    title="Admin login page is publicly reachable",
+                    evidence=f"GET {base}{path} -> HTTP 200 with a password field.",
+                    why="Public admin logins are attacked automatically with stolen passwords.",
+                    fix_summary="Restrict the admin area to known IP addresses or add extra protection.",
+                    fix_steps=[f"Restrict access to {path} to office/VPN IP addresses with a web server rule.",
+                               "Turn on multi-factor sign-in for all admin accounts.",
+                               "Turn on a limit for failed login attempts."],
+                    owner_hint="Web agency / web host",
+                    verify=f"From an outside IP: `curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` returns 403.")}))
             break
     return out, info
 
@@ -198,7 +267,16 @@ def scan_tls(p: Prober, host: str, ip: str, port: int) -> tuple[list[Finding], d
             fix_steps=["Zertifikat für den Hostnamen ausstellen lassen (inkl. aller benötigten Namen).",
                        "Zertifikat samt Zwischenzertifikaten im Webserver hinterlegen.",
                        "Automatische Verlängerung einrichten."],
-            owner_hint="Webhoster", verify=f"`openssl s_client -connect {asset} -servername {host} </dev/null` zeigt `Verify return code: 0 (ok)`."))
+            owner_hint="Webhoster", verify=f"`openssl s_client -connect {asset} -servername {host} </dev/null` zeigt `Verify return code: 0 (ok)`.",
+            i18n={"en": dict(
+                title="Invalid TLS certificate", evidence=f"TLS handshake with {asset}: {t.get('error')}",
+                why="Browsers show a warning; users get used to it and miss real attacks.",
+                fix_summary="Install a valid certificate for exactly this host name (e.g. Let's Encrypt).",
+                fix_steps=["Have a certificate issued for the host name (including all names needed).",
+                           "Install the certificate with its intermediate certificates in the web server.",
+                           "Set up automatic renewal."],
+                owner_hint="Web host",
+                verify=f"`openssl s_client -connect {asset} -servername {host} </dev/null` shows `Verify return code: 0 (ok)`.")}))
     cert = t.get("cert") or {}
     if cert.get("notAfter"):
         exp = datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), timezone.utc)
@@ -212,7 +290,15 @@ def scan_tls(p: Prober, host: str, ip: str, port: int) -> tuple[list[Finding], d
                 why="Nach Ablauf ist die Seite für Besucher nicht mehr ohne Warnung erreichbar.",
                 fix_summary="Zertifikat verlängern und automatische Verlängerung prüfen.",
                 fix_steps=["Zertifikat erneuern.", "Prüfen, warum die automatische Verlängerung nicht gegriffen hat."],
-                owner_hint="Webhoster", verify=f"`echo | openssl s_client -connect {asset} -servername {host} 2>/dev/null | openssl x509 -noout -enddate` zeigt ein Datum > 30 Tage."))
+                owner_hint="Webhoster", verify=f"`echo | openssl s_client -connect {asset} -servername {host} 2>/dev/null | openssl x509 -noout -enddate` zeigt ein Datum > 30 Tage.",
+                i18n={"en": dict(
+                    title=f"TLS certificate expires in {days} days" if days >= 0 else "TLS certificate has expired",
+                    evidence=f"Certificate valid until {exp:%Y-%m-%d} (notAfter={cert['notAfter']}).",
+                    why="Once it expires, visitors can no longer reach the site without a warning.",
+                    fix_summary="Renew the certificate and check the automatic renewal.",
+                    fix_steps=["Renew the certificate.", "Find out why the automatic renewal did not run."],
+                    owner_hint="Web host",
+                    verify=f"`echo | openssl s_client -connect {asset} -servername {host} 2>/dev/null | openssl x509 -noout -enddate` shows a date more than 30 days ahead.")}))
     t.pop("cert", None)
     return out, t
 
@@ -252,7 +338,17 @@ def testssl_protocols(cfg: Config, consent: Consent, host: str) -> tuple[list[Fi
         fix_summary="Nur noch TLS 1.2 und TLS 1.3 zulassen.",
         fix_steps=[f"In der Webserver-/Load-Balancer-Konfiguration {names} deaktivieren.",
                    "Nur TLS 1.2 und TLS 1.3 erlauben.", "Webserver neu laden."],
-        owner_hint="Webhoster", verify=f"`openssl s_client -connect {host}:443 -tls1_1 </dev/null` schlägt fehl.")], "3.2.5"
+        owner_hint="Webhoster", verify=f"`openssl s_client -connect {host}:443 -tls1_1 </dev/null` schlägt fehl.",
+        i18n={"en": dict(
+            title="Outdated encryption protocols enabled", evidence=f"testssl.sh -p: offered: {names}",
+            why="These protocol versions are considered insecure and current browsers no longer use them.",
+            fix_summary="Allow only TLS 1.2 and TLS 1.3.",
+            fix_steps=[f"Disable {names} in the web server / load balancer configuration.",
+                       "Allow only TLS 1.2 and TLS 1.3.", "Reload the web server."],
+            owner_hint="Web host", verify=f"`openssl s_client -connect {host}:443 -tls1_1 </dev/null` fails.")})], "3.2.5"
+
+
+OWNER_MAIL_EN = "Mail admin / DNS manager"
 
 
 def scan_mail(cfg: Config, disc: dict) -> list[Finding]:
@@ -271,14 +367,28 @@ def scan_mail(cfg: Config, disc: dict) -> list[Finding]:
             fix_summary="SPF-Eintrag anlegen, der nur die tatsächlichen Mailserver erlaubt.",
             fix_steps=["Alle Dienste auflisten, die Mails für die Domain versenden (Mailserver, Newsletter, Shop).",
                        f"TXT-Eintrag auf {d} anlegen, z. B. `v=spf1 mx include:<Anbieter> -all`."],
-            verify=f"`dig +short TXT {d}` zeigt genau einen Eintrag mit `v=spf1`.", **common))
+            verify=f"`dig +short TXT {d}` zeigt genau einen Eintrag mit `v=spf1`.",
+            i18n={"en": dict(title="No SPF record for the domain",
+                evidence=f"DNS TXT {d}: no record with v=spf1 (MX: {', '.join(dn['mx'])})",
+                why="Without SPF, others can more easily send email in the company's name.",
+                fix_summary="Create an SPF record that allows only the real mail servers.",
+                fix_steps=["List every service that sends mail for the domain (mail server, newsletter, shop).",
+                           f"Create a TXT record on {d}, e.g. `v=spf1 mx include:<provider> -all`."],
+                owner_hint=OWNER_MAIL_EN, verify=f"`dig +short TXT {d}` shows exactly one record with `v=spf1`.")},
+            **common))
     elif re.search(r"[+?]all\b", spf[0]) or "all" not in spf[0]:
         out.append(Finding(check="mail.spf_weak", severity="low", title="SPF-Eintrag ist zu großzügig",
             evidence=f"DNS TXT {d}: {spf[0]}",
             why="Der Eintrag erlaubt auch fremden Servern das Versenden im Namen der Firma.",
             fix_summary="SPF auf `-all` oder `~all` enden lassen.",
             fix_steps=["Endung des SPF-Eintrags auf `~all` (Testphase) und später `-all` ändern."],
-            verify=f"`dig +short TXT {d}` endet auf `-all` oder `~all`.", **common))
+            verify=f"`dig +short TXT {d}` endet auf `-all` oder `~all`.",
+            i18n={"en": dict(title="SPF record is too permissive", evidence=f"DNS TXT {d}: {spf[0]}",
+                why="The record also lets other servers send mail in the company's name.",
+                fix_summary="End the SPF record with `-all` or `~all`.",
+                fix_steps=["Change the end of the SPF record to `~all` (test phase) and later to `-all`."],
+                owner_hint=OWNER_MAIL_EN, verify=f"`dig +short TXT {d}` ends with `-all` or `~all`.")},
+            **common))
     if not dmarc:
         out.append(Finding(check="mail.dmarc_missing", severity="medium", title="Kein DMARC-Eintrag",
             evidence=f"DNS TXT _dmarc.{d}: kein Eintrag mit v=DMARC1",
@@ -286,14 +396,27 @@ def scan_mail(cfg: Config, disc: dict) -> list[Finding]:
             fix_summary="DMARC-Eintrag zunächst im Beobachtungsmodus anlegen, dann verschärfen.",
             fix_steps=[f"TXT-Eintrag `_dmarc.{d}` anlegen: `v=DMARC1; p=none; rua=mailto:<Postfach>`.",
                        "Berichte zwei bis vier Wochen auswerten.", "Dann auf `p=quarantine` und später `p=reject` umstellen."],
-            verify=f"`dig +short TXT _dmarc.{d}` zeigt `v=DMARC1`.", **common))
+            verify=f"`dig +short TXT _dmarc.{d}` zeigt `v=DMARC1`.",
+            i18n={"en": dict(title="No DMARC record", evidence=f"DNS TXT _dmarc.{d}: no record with v=DMARC1",
+                why="DMARC tells receiving servers what to do with forged mail in the company's name.",
+                fix_summary="Create a DMARC record in monitoring mode first, then tighten it.",
+                fix_steps=[f"Create TXT record `_dmarc.{d}`: `v=DMARC1; p=none; rua=mailto:<mailbox>`.",
+                           "Review the reports for two to four weeks.", "Then switch to `p=quarantine` and later `p=reject`."],
+                owner_hint=OWNER_MAIL_EN, verify=f"`dig +short TXT _dmarc.{d}` shows `v=DMARC1`.")},
+            **common))
     elif re.search(r"\bp=none\b", dmarc[0], re.I):
         out.append(Finding(check="mail.dmarc_none", severity="low", title="DMARC nur im Beobachtungsmodus",
             evidence=f"DNS TXT _dmarc.{d}: {dmarc[0]}",
             why="Mit `p=none` werden gefälschte Mails weiterhin zugestellt.",
             fix_summary="DMARC-Richtlinie auf quarantine bzw. reject anheben, sobald die Berichte sauber sind.",
             fix_steps=["DMARC-Berichte auf legitime Absender prüfen, die noch durchfallen.", "`p=quarantine`, später `p=reject` setzen."],
-            verify=f"`dig +short TXT _dmarc.{d}` zeigt `p=quarantine` oder `p=reject`.", **common))
+            verify=f"`dig +short TXT _dmarc.{d}` zeigt `p=quarantine` oder `p=reject`.",
+            i18n={"en": dict(title="DMARC is in monitoring mode only", evidence=f"DNS TXT _dmarc.{d}: {dmarc[0]}",
+                why="With `p=none`, forged mail is still delivered.",
+                fix_summary="Raise the DMARC policy to quarantine or reject once the reports are clean.",
+                fix_steps=["Check the DMARC reports for legitimate senders that still fail.", "Set `p=quarantine`, later `p=reject`."],
+                owner_hint=OWNER_MAIL_EN, verify=f"`dig +short TXT _dmarc.{d}` shows `p=quarantine` or `p=reject`.")},
+            **common))
     return out
 
 
@@ -319,7 +442,8 @@ def scan(cfg: Config, consent: Consent, disc: dict) -> dict:
                 label, remote, owner = PORTS.get(port, ("SMTP", False, "Mail-Admin"))
                 prod = _parse_product(port, o["banner"])
                 services.append({"host": host, "ip": ip, "port": port, "service": label,
-                                 "banner": o["banner"][:200], "product": prod})
+                                 "banner": o["banner"][:200], "product": prod, "owner_hint": owner,
+                                 "owner_hint_en": PORTS_EN.get(port, (label, "Mail admin"))[1]})
                 if remote:
                     findings.append(_remote_finding(host, port, label, owner, o["banner"], prod))
                 elif prod:
@@ -331,6 +455,7 @@ def scan(cfg: Config, consent: Consent, disc: dict) -> dict:
                 findings += f
                 if info.get("product"):
                     services.append({"host": host, "ip": ip, "port": port, "service": "Webserver",
+                                     "owner_hint": "Webhoster", "owner_hint_en": "Web host",
                                      "banner": info.get("server", ""), "product": info["product"]})
         if 443 in open_ports:
             f, _ = scan_tls(p, host, ip, 443)

@@ -1,9 +1,11 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from nightwatch.config import load_config
 from nightwatch.model import CONFIRMED, LIKELY, Finding
 from nightwatch.rank import rank
-from nightwatch.render import render
+from nightwatch.render import render, write_reports
 
 
 def mk(title, **kw):
@@ -25,7 +27,7 @@ class RenderTest(unittest.TestCase):
                area="vulnerabilities", epss=0.4, cves=["CVE-2024-0001"]),
             mk("HSTS fehlt"), mk("SPF fehlt", area="mail"),
         ]})
-        html = render(self.cfg, run)
+        html = render(self.cfg, run, "de")
         for section in ("Diese Woche", "Ticket-fertige Details", "Alle weiteren Funde",
                         "Was geprüft wurde", "Scan-Datum", "Prüfung nach dem Fix"):
             self.assertIn(section, html)
@@ -42,7 +44,39 @@ class RenderTest(unittest.TestCase):
     def test_closed_findings_shown(self):
         run = rank({"domain": "example.de", "scan_date": "2026-12-12", "findings": [mk("a")]})
         run["closed"] = [{"id": "x", "title": "Telnet offen", "asset": "h:23", "since": "2026-12-01"}]
-        self.assertIn("Seit dem letzten Scan geschlossen", render(self.cfg, run))
+        self.assertIn("Seit dem letzten Scan geschlossen", render(self.cfg, run, "de"))
+        self.assertIn("Closed since last scan", render(self.cfg, run, "en"))
+
+    def test_default_language_is_english_and_both_are_configured(self):
+        self.assertEqual(self.cfg.report["languages"], ["en", "de"])
+        run = rank({"domain": "example.de", "scan_date": "2026-12-12", "findings": [mk("a", severity="high")]})
+        html = render(self.cfg, run)
+        self.assertIn('<html lang="en">', html)
+        for section in ("This week", "Ticket-ready detail", "All other findings", "What was checked", "Scan date"):
+            self.assertIn(section, html)
+
+    def test_finding_text_is_localized_with_german_fallback(self):
+        en = dict(title="Admin login is public", why="Why EN", fix_summary="Fix EN", fix_steps=["Step EN"],
+                  owner_hint="Web host", verify="Verify EN", evidence="Evidence EN")
+        f = mk("Admin-Login ist öffentlich", severity="high", i18n={"en": en})
+        g = mk("Nur deutsch", severity="medium")
+        run = rank({"domain": "example.de", "scan_date": "2026-12-12", "findings": [f, g]})
+        html_en, html_de = render(self.cfg, run, "en"), render(self.cfg, run, "de")
+        for v in ("Admin login is public", "Why EN", "Step EN", "Verify EN", "Evidence EN"):
+            self.assertIn(v, html_en)
+            self.assertNotIn(v, html_de)
+        self.assertIn("Admin-Login ist öffentlich", html_de)
+        self.assertNotIn("Admin-Login ist öffentlich", html_en)
+        self.assertIn("Nur deutsch", html_en)  # no translation -> base text, never dropped
+
+    def test_write_reports_creates_one_file_per_language_with_links(self):
+        run = rank({"domain": "example.de", "scan_date": "2026-12-12", "findings": [mk("a")]})
+        with tempfile.TemporaryDirectory() as d:
+            paths = write_reports(self.cfg, run, Path(d) / "example.de.html")
+            self.assertEqual([p.name for p in paths], ["example.de.en.html", "example.de.de.html"])
+            en = paths[0].read_text(encoding="utf-8")
+            self.assertIn('href="example.de.de.html"', en)
+            self.assertIn('lang="de"', paths[1].read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

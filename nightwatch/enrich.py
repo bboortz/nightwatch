@@ -211,7 +211,21 @@ def enrich(cfg: Config, run: dict) -> dict:
                            "Versionsanzeige im Banner abschalten, wo möglich."],
                 owner_hint=svcs[0].get("owner_hint") or "Server-Admin",
                 verify=f"Erneuter Scan: Banner von {asset} zeigt eine aktuelle Version, oder `nightwatch run` meldet den Fund als geschlossen.",
-                exploited_in_wild=bool(in_kev), epss=max_epss, cvss=max_cvss, cves=ranked[:20], product=prod))
+                exploited_in_wild=bool(in_kev), epss=max_epss, cvss=max_cvss, cves=ranked[:20], product=prod,
+                i18n={"en": dict(
+                    title=f"Likely vulnerable version: {prod}",
+                    evidence=(f"Service version string: {s.get('banner') or prod!r}. NVD lists {len(cves)} CVE(s) for "
+                              f"this version, including: {listed}. Derived from the version string only – Linux "
+                              "distributions often ship security fixes without changing the version number."),
+                    why=("CISA reports active attacks for at least one of these vulnerabilities."
+                         if in_kev else "Publicly known vulnerabilities are documented for this version."),
+                    fix_summary=f"Update {prod.split()[0]} to the current version supported by the vendor.",
+                    fix_steps=[f"On {s['host']}, check the installed package version (e.g. `apt list --installed | grep -i {prod.split()[0]}`).",
+                               "Install the available security updates or move to a current version.",
+                               "If the service is not needed publicly: also restrict access in the firewall.",
+                               "Turn off the version display in the banner where possible."],
+                    owner_hint=svcs[0].get("owner_hint_en") or "Server admin",
+                    verify=f"Rescan: the banner of {asset} shows a current version, or `nightwatch run` reports the finding as closed.")}))
 
     run["findings"] = findings
     run.setdefault("data_sources", {}).update({
