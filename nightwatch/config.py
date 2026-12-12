@@ -1,0 +1,136 @@
+"""Configuration loading and the allowlist gate.
+
+The allowlist gate is a hard precondition: every stage that touches the
+network calls `require_allowed()` before doing anything, and every single
+host that is actively contacted is checked with `host_in_scope()`.
+"""
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "nightwatch.toml"
+
+_DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+_REQUIRED_CONSENT = ("granted_by", "granted_on", "contact", "reference")
+
+
+class NotAllowed(Exception):
+    """Raised when a target is not covered by a consent entry."""
+
+
+@dataclass
+class Consent:
+    domain: str
+    granted_by: str
+    granted_on: str
+    contact: str
+    reference: str
+    ip_ranges: list[str] = field(default_factory=list)
+    checks: list[str] = field(default_factory=list)
+
+    def networks(self):
+        return [ipaddress.ip_network(r, strict=False) for r in self.ip_ranges]
+
+
+@dataclass
+class Config:
+    path: Path
+    allowlist: dict[str, Consent]
+    scanner: dict
+    rate: dict
+    report: dict
+    whitelabel: dict
+    llm: dict
+    paths: dict
+
+    @property
+    def user_agent(self) -> str:
+        return self.scanner["user_agent"]
+
+
+def normalize_domain(domain: str) -> str:
+    d = (domain or "").strip().lower().rstrip(".")
+    if d.startswith(("http://", "https://")) or "/" in d or ":" in d:
+        raise NotAllowed(f"Ungültige Domain-Angabe (nur Domainname, keine URL): {domain!r}")
+    if not _DOMAIN_RE.match(d):
+        raise NotAllowed(f"Ungültiger Domainname: {domain!r}")
+    return d
+
+
+def load_config(path: str | os.PathLike | None = None) -> Config:
+    p = Path(path or os.environ.get("NIGHTWATCH_CONFIG") or DEFAULT_CONFIG)
+    with open(p, "rb") as fh:
+        raw = tomllib.load(fh)
+
+    scanner = raw.get("scanner", {})
+    ua = scanner.get("user_agent", "")
+    contact = scanner.get("contact", "")
+    if not contact or "@" not in contact:
+        raise ValueError("config: [scanner].contact must be a contact e-mail address")
+    if not ua or contact not in ua:
+        raise ValueError("config: [scanner].user_agent must name the scanner and include the contact address")
+
+    allow: dict[str, Consent] = {}
+    for entry in raw.get("allowlist", []):
+        missing = [k for k in ("domain", *_REQUIRED_CONSENT) if not str(entry.get(k, "")).strip()]
+        if missing:
+            raise ValueError(f"config: allowlist entry {entry.get('domain')!r} lacks {', '.join(missing)}")
+        dom = normalize_domain(entry["domain"])
+        c = Consent(
+            domain=dom,
+            granted_by=str(entry["granted_by"]),
+            granted_on=str(entry["granted_on"]),
+            contact=str(entry["contact"]),
+            reference=str(entry["reference"]),
+            ip_ranges=list(entry.get("ip_ranges", [])),
+            checks=list(entry.get("checks", [])),
+        )
+        c.networks()  # validate ranges early
+        allow[dom] = c
+
+    rate = {"requests_per_second": 2.0, "max_hosts": 25, "http_timeout": 8, **raw.get("rate", {})}
+    paths = {"data_dir": "data", "cache_dir": "cache", **raw.get("paths", {})}
+    base = p.resolve().parent.parent
+    for k, v in paths.items():
+        paths[k] = str((base / v).resolve()) if not os.path.isabs(v) else v
+    return Config(
+        path=p,
+        allowlist=allow,
+        scanner=scanner,
+        rate=rate,
+        report={"language": "de", **raw.get("report", {})},
+        whitelabel=raw.get("whitelabel", {}),
+        llm={"enabled": False, **raw.get("llm", {})},
+        paths=paths,
+    )
+
+
+def require_allowed(cfg: Config, domain: str) -> Consent:
+    """Return the consent entry for `domain` or raise NotAllowed.
+
+    Only exact matches of a listed registrable domain are accepted as scan
+    input. Subdomains are reached via discovery and checked by host_in_scope.
+    """
+    d = normalize_domain(domain)
+    consent = cfg.allowlist.get(d)
+    if consent is None:
+        raise NotAllowed(
+            f"{d} steht nicht in der Allowlist ({cfg.path}). Ohne schriftliche Einwilligung "
+            "mit Referenz wird nicht gescannt."
+        )
+    return consent
+
+
+def host_in_scope(consent: Consent, host: str) -> bool:
+    """True if `host` is the consented domain, a subdomain of it, or an IP in a consented range."""
+    h = (host or "").strip().lower().rstrip(".")
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return h == consent.domain or h.endswith("." + consent.domain)
+    return any(ip in n for n in consent.networks())

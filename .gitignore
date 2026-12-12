@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.tools/
+.claude/
+data/
+cache/
+out/
+config/local.toml
