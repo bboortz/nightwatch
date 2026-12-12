@@ -81,7 +81,25 @@ Each finding has a title, asset, evidence, confidence (`confirmed`/`likely`), ex
 
 ## Sample report
 
-[`samples/`](samples/) contains the sample report for one of Benni's own domains, in English and German (see below for its status).
+[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-12, consent recorded in the config, run time 79 s). Open it in a browser and print it to PDF. It is shown as a first scan, with no "closed since last scan" section. Raw JSON stays local in `data/`.
+
+Hand-verification of that run (test plan step 1). All 5 findings were rechecked manually with curl, DNS and a TCP banner read:
+
+| Finding | Hand check |
+| --- | --- |
+| OpenSSH 6.6.1p1 on `trx.benni.tech:22`, likely vulnerable, in KEV | Banner confirmed. The CVE match is only "likely" because Debian backports fixes |
+| SSH reachable from the internet (`trx`) | Confirmed |
+| `https://benni.tech/.git/HEAD` is public | Confirmed (`ref: refs/heads/main`; a random `.git/` path returns 404, so this is not a catch-all) |
+| No DMARC record | Confirmed (NXDOMAIN) |
+| `http://benni.tech/` serves the page without a redirect to HTTPS | Confirmed |
+
+False positives found and fixed during verification:
+- NVD CVEs outside the version range, for example old nginx 0.x CVEs reported for 1.26.3. Matching now uses NVD's version ranges.
+- A 502 error page was reported as "served unencrypted".
+- A 301 redirect was reported as "missing security headers".
+
+Hosts whose DNS points to private, LAN or CGNAT/Tailscale addresses are not probed. The report lists them under "What was checked".
+
 
 ## Known limits of the prototype
 
