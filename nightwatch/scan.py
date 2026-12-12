@@ -16,7 +16,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import Config, Consent
+from .config import Config, Consent, ip_probe_allowed
 from .model import CONFIRMED, LIKELY, Finding
 from .net import Prober
 
@@ -301,11 +301,15 @@ def scan(cfg: Config, consent: Consent, disc: dict) -> dict:
     services: list[dict] = []
     seen_ip: dict[str, list[dict]] = {}
     ts_ver = None
+    skipped: list[dict] = []
     for h in disc["hosts"]:
         host = h["host"]
-        ip = (h.get("a") or h.get("aaaa") or [None])[0]
-        if ip is None:
+        ips = [x for x in (h.get("a") or []) + (h.get("aaaa") or []) if ip_probe_allowed(consent, x)]
+        if not ips:
+            if h.get("a") or h.get("aaaa"):
+                skipped.append({"host": host, "ips": (h.get("a") or []) + (h.get("aaaa") or [])})
             continue
+        ip = ips[0]
         if ip not in seen_ip:  # port scan once per IP
             seen_ip[ip] = scan_ports(p, host, ip)
             for o in seen_ip[ip]:
@@ -335,4 +339,4 @@ def scan(cfg: Config, consent: Consent, disc: dict) -> dict:
     # de-duplicate by id
     uniq = {f.id: f for f in findings}
     return {"findings": list(uniq.values()), "services": services, "probes": p.count,
-            "tools": {"testssl.sh": ts_ver}}
+            "skipped_private": skipped, "tools": {"testssl.sh": ts_ver}}

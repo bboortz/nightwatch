@@ -3,7 +3,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from nightwatch.config import NotAllowed, host_in_scope, load_config, require_allowed
+from nightwatch.config import NotAllowed, host_in_scope, ip_probe_allowed, load_config, require_allowed
 
 BASE = textwrap.dedent(
     """
@@ -72,6 +72,14 @@ class AllowlistTest(unittest.TestCase):
         self.assertFalse(host_in_scope(c, "allowed.example.evil.com"))
         self.assertFalse(host_in_scope(c, "xallowed.example"))
         self.assertFalse(host_in_scope(c, "198.51.100.1"))
+
+    def test_private_ips_not_probed_unless_consented(self):
+        c = require_allowed(cfg_from(GOOD), "allowed.example")
+        for ip in ("192.168.1.3", "10.0.0.1", "100.77.182.73", "127.0.0.1", "fd00::1"):
+            self.assertFalse(ip_probe_allowed(c, ip), ip)
+        self.assertTrue(ip_probe_allowed(c, "84.179.109.159"))
+        c.ip_ranges = ["10.0.0.0/30"]
+        self.assertTrue(ip_probe_allowed(c, "10.0.0.1"))
 
 
 if __name__ == "__main__":

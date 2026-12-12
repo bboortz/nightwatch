@@ -10,6 +10,7 @@ not a hostname inside the consented domain is dropped and never stored.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -48,8 +49,8 @@ def from_subfinder(domain: str) -> tuple[set[str], str | None]:
         p = subprocess.run([exe, "-d", domain, "-silent", "-all", "-timeout", "20", "-max-time", "3"],
                            capture_output=True, text=True, timeout=240)
         ver = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=20)
-        v = (ver.stderr + ver.stdout).strip().splitlines()[-1:] or [""]
-        return {l.strip().lower() for l in p.stdout.splitlines() if l.strip()}, v[0].split()[-1]
+        m = re.search(r"Current Version:\s*v?([0-9][0-9.]*)", ver.stderr + ver.stdout)
+        return {l.strip().lower() for l in p.stdout.splitlines() if l.strip()}, (m.group(1) if m else None)
     except Exception:
         return set(), None
 

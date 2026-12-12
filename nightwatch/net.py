@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .config import Config, Consent, NotAllowed, host_in_scope
+from .config import Config, Consent, NotAllowed, host_in_scope, ip_probe_allowed
 
 
 class RateLimiter:
@@ -50,14 +50,16 @@ class Prober:
         self.port_timeout = float(cfg.rate.get("port_timeout", 2.0))
         self.count = 0
 
-    def _gate(self, host: str):
+    def _gate(self, host: str, ip: str | None = None):
         if not host_in_scope(self.consent, host):
             raise NotAllowed(f"Host außerhalb des Einwilligungsumfangs: {host}")
+        if not ip_probe_allowed(self.consent, ip):
+            raise NotAllowed(f"Nicht-öffentliche IP wird nicht geprüft: {host} -> {ip}")
         self.limiter.wait()
         self.count += 1
 
     def tcp_open(self, host: str, port: int, ip: str | None = None) -> bool:
-        self._gate(host)
+        self._gate(host, ip)
         try:
             with socket.create_connection((ip or host, port), timeout=self.port_timeout):
                 return True
@@ -66,7 +68,7 @@ class Prober:
 
     def banner(self, host: str, port: int, ip: str | None = None, nbytes: int = 256) -> str:
         """Read what the service volunteers on connect (no payload sent)."""
-        self._gate(host)
+        self._gate(host, ip)
         try:
             with socket.create_connection((ip or host, port), timeout=self.port_timeout) as s:
                 s.settimeout(self.port_timeout)
@@ -97,7 +99,7 @@ class Prober:
 
     def tls_cert(self, host: str, port: int = 443, ip: str | None = None) -> dict:
         """Fetch the certificate; report validation errors instead of failing."""
-        self._gate(host)
+        self._gate(host, ip)
         out: dict = {"host": host, "port": port}
         ctx = ssl.create_default_context()
         try:

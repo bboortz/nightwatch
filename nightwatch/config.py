@@ -134,3 +134,18 @@ def host_in_scope(consent: Consent, host: str) -> bool:
     except ValueError:
         return h == consent.domain or h.endswith("." + consent.domain)
     return any(ip in n for n in consent.networks())
+
+
+def ip_probe_allowed(consent: Consent, ip: str | None) -> bool:
+    """Only public IPs are probed; private/CGNAT/loopback only if explicitly consented.
+
+    Discovery can return LAN or VPN (e.g. Tailscale 100.64/10) addresses; probing
+    them would test whatever network the scanner sits in, not the client.
+    """
+    if not ip:
+        return True
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return a.is_global or any(a in n for n in consent.networks())
