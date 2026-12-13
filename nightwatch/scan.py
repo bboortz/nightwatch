@@ -1,24 +1,25 @@
 """Stage 2 – light, non-intrusive scan of discovered assets.
 
 Only TCP connects, reading what a service volunteers on connect, TLS
-handshakes and a handful of harmless GET requests. No payloads, no logins,
+handshakes, a handful of harmless GET requests, and the Tier 1 tools in
+nightwatch/checks (testssl.sh, ssh-audit, header probe, DNS hygiene). No payloads, no logins,
 no brute force, no fuzzing. Every probe goes through net.Prober (scope gate,
 rate limit, scanner user agent).
 """
 from __future__ import annotations
 
 import re
-import shutil
 import ssl
-import subprocess
-import tempfile
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import Config, Consent, ip_probe_allowed
 from .model import CONFIRMED, LIKELY, Finding
 from .net import Prober
+from .checks.dns_hygiene import DohResolver, check_dns, mail_findings
+from .checks.headers import header_findings
+from .checks.ssh import PINNED as SSH_AUDIT_PINNED, run_ssh_audit
+from .checks.tls import run_testssl, testssl_version
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -54,18 +55,6 @@ PORTS_EN = {
     27017: ("MongoDB", "Database/firewall admin"),
 }
 BANNER_PORTS = {21, 22, 25}
-SEC_HEADERS = {
-    "strict-transport-security": "erzwingt HTTPS im Browser (HSTS)",
-    "content-security-policy": "begrenzt, welche Skripte die Seite laden darf",
-    "x-content-type-options": "verhindert falsche Interpretation von Dateitypen",
-    "x-frame-options": "verhindert Einbettung der Seite in fremde Seiten (Clickjacking)",
-}
-SEC_HEADERS_EN = {
-    "strict-transport-security": "forces HTTPS in the browser (HSTS)",
-    "content-security-policy": "limits which scripts the page may load",
-    "x-content-type-options": "stops browsers from misreading file types",
-    "x-frame-options": "stops other sites from embedding the page (clickjacking)",
-}
 SENSITIVE_PATHS = {
     "/.git/HEAD": (re.compile(rb"^ref: refs/"), "Git-Repository"),
     "/.env": (re.compile(rb"(?m)^[A-Z_]{3,}=\S"), "Umgebungsdatei (.env)"),
@@ -174,27 +163,8 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
                     owner_hint="Web host", verify=f"`curl -sI {base}/` shows `301` and `Location: https://…`.")}))
         return out, info
 
-    missing = [h for h in SEC_HEADERS if h not in hdr] if serves_content else []
-    if missing:
-        out.append(Finding(
-            check="web.headers", area="web", severity="low", confidence=CONFIRMED,
-            title="Sicherheits-Header der Webseite fehlen", asset=f"{host}:{port}",
-            evidence=f"GET {base}/ -> HTTP {r['status']}; fehlend: {', '.join(missing)}",
-            why="Diese Header sind ein günstiger Zusatzschutz gegen häufige Browser-Angriffe.",
-            fix_summary="Fehlende Sicherheits-Header im Webserver ergänzen.",
-            fix_steps=[f"Header `{h}` setzen – {SEC_HEADERS[h]}." for h in missing]
-                      + ["Seite danach einmal komplett durchklicken, da eine zu strenge Content-Security-Policy Funktionen blockieren kann."],
-            owner_hint="Webhoster / Webagentur",
-            verify=f"`curl -sI {base}/` listet die Header {', '.join(missing)}.",
-            i18n={"en": dict(
-                title="Website security headers are missing",
-                evidence=f"GET {base}/ -> HTTP {r['status']}; missing: {', '.join(missing)}",
-                why="These headers are a cheap extra layer of protection against common browser attacks.",
-                fix_summary="Add the missing security headers in the web server.",
-                fix_steps=[f"Set header `{h}` – {SEC_HEADERS_EN[h]}." for h in missing]
-                          + ["Click through the whole site afterwards; a too-strict Content-Security-Policy can block features."],
-                owner_hint="Web host / web agency",
-                verify=f"`curl -sI {base}/` lists the headers {', '.join(missing)}.")}))
+    if serves_content:
+        out += header_findings(host, port, base + "/", r["status"], hdr)
 
     prod = _server_product(hdr.get("server", "")) or _server_product(hdr.get("x-powered-by", ""))
     if prod:
@@ -303,130 +273,19 @@ def scan_tls(p: Prober, host: str, ip: str, port: int) -> tuple[list[Finding], d
     return out, t
 
 
-def _testssl_bin() -> str | None:
-    local = ROOT / ".tools" / "testssl" / "testssl.sh"
-    return str(local) if local.exists() else shutil.which("testssl.sh")
-
-
-def testssl_protocols(cfg: Config, consent: Consent, host: str) -> tuple[list[Finding], str | None]:
-    """Run testssl.sh protocol check only (-p): a few TLS handshakes, nothing intrusive."""
-    exe = _testssl_bin()
-    if not exe or not cfg.scanner.get("use_testssl", True):
-        return [], None
-    from .config import host_in_scope
-    if not host_in_scope(consent, host):
-        return [], None
-    with tempfile.TemporaryDirectory() as d:
-        jf = Path(d) / "t.json"
-        try:
-            subprocess.run(["bash", exe, "--quiet", "--warnings", "off", "-p", "--connect-timeout", "5",
-                            "--openssl-timeout", "5", "--user-agent", cfg.user_agent, "--jsonfile", str(jf),
-                            f"{host}:443"], capture_output=True, text=True, timeout=240)
-            rows = json.loads(jf.read_text()) if jf.exists() else []
-        except Exception:
-            return [], "3.2.5"
-    old = [r["id"] for r in rows if r.get("id") in ("SSLv2", "SSLv3", "TLS1", "TLS1_1")
-           and str(r.get("finding", "")).startswith("offered")]
-    if not old:
-        return [], "3.2.5"
-    names = ", ".join(o.replace("TLS1_1", "TLS 1.1").replace("TLS1", "TLS 1.0") for o in old)
-    return [Finding(
-        check="tls.old_protocols", area="certificates", severity="medium", confidence=CONFIRMED,
-        title="Veraltete Verschlüsselungsprotokolle aktiv", asset=f"{host}:443",
-        evidence=f"testssl.sh -p: angeboten: {names}",
-        why="Diese Protokollversionen gelten als unsicher und werden von aktuellen Browsern nicht mehr genutzt.",
-        fix_summary="Nur noch TLS 1.2 und TLS 1.3 zulassen.",
-        fix_steps=[f"In der Webserver-/Load-Balancer-Konfiguration {names} deaktivieren.",
-                   "Nur TLS 1.2 und TLS 1.3 erlauben.", "Webserver neu laden."],
-        owner_hint="Webhoster", verify=f"`openssl s_client -connect {host}:443 -tls1_1 </dev/null` schlägt fehl.",
-        i18n={"en": dict(
-            title="Outdated encryption protocols enabled", evidence=f"testssl.sh -p: offered: {names}",
-            why="These protocol versions are considered insecure and current browsers no longer use them.",
-            fix_summary="Allow only TLS 1.2 and TLS 1.3.",
-            fix_steps=[f"Disable {names} in the web server / load balancer configuration.",
-                       "Allow only TLS 1.2 and TLS 1.3.", "Reload the web server."],
-            owner_hint="Web host", verify=f"`openssl s_client -connect {host}:443 -tls1_1 </dev/null` fails.")})], "3.2.5"
-
-
-OWNER_MAIL_EN = "Mail admin / DNS manager"
-
-
-def scan_mail(cfg: Config, disc: dict) -> list[Finding]:
-    d = disc["domain"]
+def scan_mail(cfg: Config | None, disc: dict) -> list[Finding]:
+    """SPF/DMARC from the records discovery already fetched (no extra lookups)."""
     dn = disc.get("dns", {})
-    out: list[Finding] = []
-    if not dn.get("mx"):
-        return out
-    spf = [t for t in dn.get("txt", []) if t.lower().startswith("v=spf1")]
-    dmarc = [t for t in dn.get("dmarc", []) if t.lower().startswith("v=dmarc1")]
-    common = dict(area="mail", confidence=CONFIRMED, owner_hint="Mail-Admin / DNS-Verwalter", asset=d)
-    if not spf:
-        out.append(Finding(check="mail.spf_missing", severity="medium", title="Kein SPF-Eintrag für die Domain",
-            evidence=f"DNS TXT {d}: kein Eintrag mit v=spf1 (MX: {', '.join(dn['mx'])})",
-            why="Ohne SPF können Dritte leichter E-Mails im Namen der Firma verschicken.",
-            fix_summary="SPF-Eintrag anlegen, der nur die tatsächlichen Mailserver erlaubt.",
-            fix_steps=["Alle Dienste auflisten, die Mails für die Domain versenden (Mailserver, Newsletter, Shop).",
-                       f"TXT-Eintrag auf {d} anlegen, z. B. `v=spf1 mx include:<Anbieter> -all`."],
-            verify=f"`dig +short TXT {d}` zeigt genau einen Eintrag mit `v=spf1`.",
-            i18n={"en": dict(title="No SPF record for the domain",
-                evidence=f"DNS TXT {d}: no record with v=spf1 (MX: {', '.join(dn['mx'])})",
-                why="Without SPF, others can more easily send email in the company's name.",
-                fix_summary="Create an SPF record that allows only the real mail servers.",
-                fix_steps=["List every service that sends mail for the domain (mail server, newsletter, shop).",
-                           f"Create a TXT record on {d}, e.g. `v=spf1 mx include:<provider> -all`."],
-                owner_hint=OWNER_MAIL_EN, verify=f"`dig +short TXT {d}` shows exactly one record with `v=spf1`.")},
-            **common))
-    elif re.search(r"[+?]all\b", spf[0]) or "all" not in spf[0]:
-        out.append(Finding(check="mail.spf_weak", severity="low", title="SPF-Eintrag ist zu großzügig",
-            evidence=f"DNS TXT {d}: {spf[0]}",
-            why="Der Eintrag erlaubt auch fremden Servern das Versenden im Namen der Firma.",
-            fix_summary="SPF auf `-all` oder `~all` enden lassen.",
-            fix_steps=["Endung des SPF-Eintrags auf `~all` (Testphase) und später `-all` ändern."],
-            verify=f"`dig +short TXT {d}` endet auf `-all` oder `~all`.",
-            i18n={"en": dict(title="SPF record is too permissive", evidence=f"DNS TXT {d}: {spf[0]}",
-                why="The record also lets other servers send mail in the company's name.",
-                fix_summary="End the SPF record with `-all` or `~all`.",
-                fix_steps=["Change the end of the SPF record to `~all` (test phase) and later to `-all`."],
-                owner_hint=OWNER_MAIL_EN, verify=f"`dig +short TXT {d}` ends with `-all` or `~all`.")},
-            **common))
-    if not dmarc:
-        out.append(Finding(check="mail.dmarc_missing", severity="medium", title="Kein DMARC-Eintrag",
-            evidence=f"DNS TXT _dmarc.{d}: kein Eintrag mit v=DMARC1",
-            why="DMARC sagt Empfängern, was mit gefälschten Mails im Namen der Firma passieren soll.",
-            fix_summary="DMARC-Eintrag zunächst im Beobachtungsmodus anlegen, dann verschärfen.",
-            fix_steps=[f"TXT-Eintrag `_dmarc.{d}` anlegen: `v=DMARC1; p=none; rua=mailto:<Postfach>`.",
-                       "Berichte zwei bis vier Wochen auswerten.", "Dann auf `p=quarantine` und später `p=reject` umstellen."],
-            verify=f"`dig +short TXT _dmarc.{d}` zeigt `v=DMARC1`.",
-            i18n={"en": dict(title="No DMARC record", evidence=f"DNS TXT _dmarc.{d}: no record with v=DMARC1",
-                why="DMARC tells receiving servers what to do with forged mail in the company's name.",
-                fix_summary="Create a DMARC record in monitoring mode first, then tighten it.",
-                fix_steps=[f"Create TXT record `_dmarc.{d}`: `v=DMARC1; p=none; rua=mailto:<mailbox>`.",
-                           "Review the reports for two to four weeks.", "Then switch to `p=quarantine` and later `p=reject`."],
-                owner_hint=OWNER_MAIL_EN, verify=f"`dig +short TXT _dmarc.{d}` shows `v=DMARC1`.")},
-            **common))
-    elif re.search(r"\bp=none\b", dmarc[0], re.I):
-        out.append(Finding(check="mail.dmarc_none", severity="low", title="DMARC nur im Beobachtungsmodus",
-            evidence=f"DNS TXT _dmarc.{d}: {dmarc[0]}",
-            why="Mit `p=none` werden gefälschte Mails weiterhin zugestellt.",
-            fix_summary="DMARC-Richtlinie auf quarantine bzw. reject anheben, sobald die Berichte sauber sind.",
-            fix_steps=["DMARC-Berichte auf legitime Absender prüfen, die noch durchfallen.", "`p=quarantine`, später `p=reject` setzen."],
-            verify=f"`dig +short TXT _dmarc.{d}` zeigt `p=quarantine` oder `p=reject`.",
-            i18n={"en": dict(title="DMARC is in monitoring mode only", evidence=f"DNS TXT _dmarc.{d}: {dmarc[0]}",
-                why="With `p=none`, forged mail is still delivered.",
-                fix_summary="Raise the DMARC policy to quarantine or reject once the reports are clean.",
-                fix_steps=["Check the DMARC reports for legitimate senders that still fail.", "Set `p=quarantine`, later `p=reject`."],
-                owner_hint=OWNER_MAIL_EN, verify=f"`dig +short TXT _dmarc.{d}` shows `p=quarantine` or `p=reject`.")},
-            **common))
-    return out
+    return mail_findings(disc["domain"], dn.get("mx", []), dn.get("txt", []), dn.get("dmarc", []))
 
 
-def scan(cfg: Config, consent: Consent, disc: dict) -> dict:
+def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
     p = Prober(cfg, consent)
     findings: list[Finding] = []
     services: list[dict] = []
     seen_ip: dict[str, list[dict]] = {}
-    ts_ver = None
     skipped: list[dict] = []
+    coverage: dict[str, list[dict]] = {"testssl.sh": [], "ssh-audit": [], "headers": [], "dns": []}
     for h in disc["hosts"]:
         host = h["host"]
         ips = [x for x in (h.get("a") or []) + (h.get("aaaa") or []) if ip_probe_allowed(consent, x)]
@@ -435,7 +294,7 @@ def scan(cfg: Config, consent: Consent, disc: dict) -> dict:
                 skipped.append({"host": host, "ips": (h.get("a") or []) + (h.get("aaaa") or [])})
             continue
         ip = ips[0]
-        if ip not in seen_ip:  # port scan once per IP
+        if ip not in seen_ip:  # port scan (and SSH audit) once per IP
             seen_ip[ip] = scan_ports(p, host, ip)
             for o in seen_ip[ip]:
                 port = o["port"]
@@ -446,24 +305,38 @@ def scan(cfg: Config, consent: Consent, disc: dict) -> dict:
                                  "owner_hint_en": PORTS_EN.get(port, (label, "Mail admin"))[1]})
                 if remote:
                     findings.append(_remote_finding(host, port, label, owner, o["banner"], prod))
-                elif prod:
-                    services[-1]["product"] = prod
+                if port == 22 or o["banner"].startswith("SSH-"):
+                    f, st = run_ssh_audit(p, host, ip, port)
+                    findings += f
+                    coverage["ssh-audit"].append(st)
         open_ports = {o["port"] for o in seen_ip[ip]}
         for port, scheme in ((80, "http"), (443, "https"), (8080, "http"), (8443, "https")):
             if port in open_ports:
                 f, info = scan_web(p, host, scheme, port)
                 findings += f
+                if scheme == "https":
+                    coverage["headers"].append({"target": f"{host}:{port}", "tool": "headers",
+                                                "findings": sum(x.check.startswith("web.headers") for x in f)}
+                                               if 200 <= info.get("status", 0) < 300 else
+                                               {"target": f"{host}:{port}", "tool": "headers",
+                                                "skipped": f"HTTP {info['status']}" if info else "no response"})
                 if info.get("product"):
                     services.append({"host": host, "ip": ip, "port": port, "service": "Webserver",
                                      "owner_hint": "Webhoster", "owner_hint_en": "Web host",
                                      "banner": info.get("server", ""), "product": info["product"]})
-        if 443 in open_ports:
-            f, _ = scan_tls(p, host, ip, 443)
-            findings += f
-            f, ts_ver = testssl_protocols(cfg, consent, host) if host == disc["domain"] or host.startswith("www.") else ([], ts_ver)
-            findings += f
-    findings += scan_mail(cfg, disc)
+        for port in (443, 8443):
+            if port in open_ports:
+                f, _ = scan_tls(p, host, ip, port)
+                findings += f
+                f, st = run_testssl(p, cfg, host, ip, port)
+                findings += f
+                coverage["testssl.sh"].append(st)
+    f, st = check_dns(consent, disc, resolver or DohResolver(cfg.user_agent))
+    findings += f
+    coverage["dns"].append(st)
     # de-duplicate by id
     uniq = {f.id: f for f in findings}
+    tools = {"testssl.sh": testssl_version() if coverage["testssl.sh"] else None,
+             "ssh-audit": SSH_AUDIT_PINNED if any("error" not in c for c in coverage["ssh-audit"]) else None}
     return {"findings": list(uniq.values()), "services": services, "probes": p.count,
-            "skipped_private": skipped, "tools": {"testssl.sh": ts_ver}}
+            "skipped_private": skipped, "tools": tools, "coverage": coverage}

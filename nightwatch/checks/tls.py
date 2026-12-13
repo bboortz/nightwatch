@@ -1,0 +1,184 @@
+"""testssl.sh – TLS audit of each discovered HTTPS endpoint (Tier 1).
+
+Non-intrusive mode only: `-p` (protocols), `-s` (cipher categories), `-S`
+(server defaults / certificate). No `-U` vulnerability probes, no `-e`
+per-cipher enumeration, no client simulation. HSTS is reported by the header
+probe (headers.py); certificate validity and expiry by the in-process
+handshake (scan.scan_tls), so neither appears twice.
+
+testssl.sh is not vendored: README pins the upstream release and where to put
+it (`.tools/testssl/`), otherwise `testssl.sh` on PATH is used.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from ..model import CONFIRMED, Finding
+from . import ROOT, missing_binaries, tool_env
+
+PINNED = "3.2.5"
+ARGS = ("--quiet", "--warnings", "off", "-p", "-s", "-S", "--connect-timeout", "5", "--openssl-timeout", "5")
+NEEDS = ("bash", "openssl", "hexdump", "ps", "dd", "awk", "sed")
+DNS_CLI = ("dig", "host", "drill", "nslookup")
+
+OLD_PROTOCOLS = {"SSLv2": ("SSLv2", "high"), "SSLv3": ("SSLv3", "high"),
+                 "TLS1": ("TLS 1.0", "medium"), "TLS1_1": ("TLS 1.1", "medium")}
+WEAK_CIPHERS = {  # testssl -s category -> (label, severity)
+    "cipherlist_NULL": ("NULL (no encryption)", "high"),
+    "cipherlist_aNULL": ("anonymous (aNULL, no authentication)", "high"),
+    "cipherlist_EXPORT": ("EXPORT", "high"),
+    "cipherlist_LOW": ("LOW (64-bit/DES)", "high"),
+    "cipherlist_3DES_IDEA": ("3DES/IDEA", "medium"),
+    "cipherlist_OBSOLETED": ("obsolete CBC ciphers", "low"),
+}
+# certificate rows owned by the in-process handshake check (validity, expiry)
+CERT_OWNED_ELSEWHERE = {"cert_chain_of_trust", "cert_trust", "cert_trust_wildcard", "cert_expirationStatus",
+                        "cert_notAfter", "cert_notBefore"}
+BAD = {"MEDIUM": "medium", "HIGH": "high", "CRITICAL": "high"}
+SEV_ORDER = {"low": 1, "medium": 2, "high": 3}
+
+
+def testssl_bin() -> str | None:
+    local = ROOT / ".tools" / "testssl" / "testssl.sh"
+    return str(local) if local.exists() else shutil.which("testssl.sh")
+
+
+def _offered(row: dict) -> bool:
+    f = str(row.get("finding", "")).lower()
+    return f.startswith("offered") and not f.startswith("not offered")
+
+
+def _worst(sevs) -> str:
+    return max(sevs, key=lambda s: SEV_ORDER.get(s, 0))
+
+
+def parse_testssl(rows: list[dict], host: str, port: int) -> tuple[list[Finding], str | None]:
+    """testssl.sh JSON rows -> findings. Returns (findings, error or None)."""
+    fatal = [r for r in rows if r.get("severity") == "FATAL"]
+    if fatal:
+        return [], str(fatal[0].get("finding", "fatal error"))[:200]
+    asset = f"{host}:{port}"
+    by_id = {str(r.get("id", "")).split(" ")[0]: r for r in rows}
+    # An open port that does not speak TLS yields "not offered" for everything – that is
+    # "could not check", never "clean".
+    protos = ("SSLv2", "SSLv3", "TLS1", "TLS1_1", "TLS1_2", "TLS1_3")
+    no_tls = "doesn't seem to be a tls/ssl enabled server" in str(by_id.get("optimal_proto", {}).get("finding", "")).lower()
+    if no_tls or not any(_offered(by_id[p]) for p in protos if p in by_id):
+        return [], "no TLS handshake on this port"
+    out: list[Finding] = []
+
+    old = [(OLD_PROTOCOLS[i]) for i in OLD_PROTOCOLS if i in by_id and _offered(by_id[i])]
+    if old:
+        names = ", ".join(n for n, _ in old)
+        out.append(Finding(
+            check="tls.old_protocols", area="certificates", severity=_worst(s for _, s in old), confidence=CONFIRMED,
+            title="Veraltete Verschlüsselungsprotokolle aktiv", asset=asset,
+            evidence=f"testssl.sh -p {asset}: angeboten: {names}",
+            why="Diese Protokollversionen gelten als unsicher und werden von aktuellen Browsern nicht mehr genutzt.",
+            fix_summary="Nur noch TLS 1.2 und TLS 1.3 zulassen.",
+            fix_steps=[f"In der Webserver-/Load-Balancer-Konfiguration {names} deaktivieren.",
+                       "Nur TLS 1.2 und TLS 1.3 erlauben.", "Webserver neu laden."],
+            owner_hint="Webhoster", verify=f"`openssl s_client -connect {asset} -servername {host} -tls1_1 </dev/null` schlägt fehl.",
+            i18n={"en": dict(
+                title="Outdated encryption protocols enabled", evidence=f"testssl.sh -p {asset}: offered: {names}",
+                why="These protocol versions are considered insecure and current browsers no longer use them.",
+                fix_summary="Allow only TLS 1.2 and TLS 1.3.",
+                fix_steps=[f"Disable {names} in the web server / load balancer configuration.",
+                           "Allow only TLS 1.2 and TLS 1.3.", "Reload the web server."],
+                owner_hint="Web host",
+                verify=f"`openssl s_client -connect {asset} -servername {host} -tls1_1 </dev/null` fails.")}))
+
+    weak = [WEAK_CIPHERS[i] for i in WEAK_CIPHERS if i in by_id and _offered(by_id[i])]
+    if weak:
+        names = ", ".join(n for n, _ in weak)
+        out.append(Finding(
+            check="tls.weak_ciphers", area="certificates", severity=_worst(s for _, s in weak), confidence=CONFIRMED,
+            title="Schwache Verschlüsselungsverfahren (Cipher) werden angeboten", asset=asset,
+            evidence=f"testssl.sh -s {asset}: angeboten: {names}",
+            why="Mit schwachen Ciphern kann verschlüsselter Verkehr unter Umständen entschlüsselt oder manipuliert werden.",
+            fix_summary="Nur moderne AEAD-Cipher mit Forward Secrecy zulassen.",
+            fix_steps=[f"In der TLS-Konfiguration die Cipher-Gruppen {names} entfernen.",
+                       "Eine aktuelle Vorlage verwenden (z. B. Mozilla SSL Configuration Generator, Profil „intermediate“).",
+                       "Webserver neu laden."],
+            owner_hint="Webhoster",
+            verify=f"`testssl.sh -s {asset}` zeigt bei allen schwachen Gruppen `not offered`.",
+            i18n={"en": dict(
+                title="Weak encryption ciphers are offered", evidence=f"testssl.sh -s {asset}: offered: {names}",
+                why="With weak ciphers, encrypted traffic may be decrypted or tampered with.",
+                fix_summary="Allow only modern AEAD ciphers with forward secrecy.",
+                fix_steps=[f"Remove the cipher groups {names} from the TLS configuration.",
+                           "Use a current template (e.g. Mozilla SSL Configuration Generator, \"intermediate\" profile).",
+                           "Reload the web server."],
+                owner_hint="Web host",
+                verify=f"`testssl.sh -s {asset}` shows `not offered` for every weak group.")}))
+
+    cert = [(i, r) for i, r in by_id.items() if i.startswith("cert_") and i not in CERT_OWNED_ELSEWHERE
+            and r.get("severity") in BAD]
+    if cert:
+        lines = "; ".join(f"{i}: {str(r.get('finding', ''))[:80]}" for i, r in cert)
+        out.append(Finding(
+            check="tls.cert_quality", area="certificates", severity=_worst(BAD[r["severity"]] for _, r in cert),
+            confidence=CONFIRMED, title="TLS-Zertifikat ist schwach oder fehlerhaft ausgestellt", asset=asset,
+            evidence=f"testssl.sh -S {asset}: {lines}",
+            why="Schwache Schlüssel/Signaturen oder widerrufene Zertifikate untergraben den Schutz der Verbindung.",
+            fix_summary="Neues Zertifikat mit aktuellem Schlüssel (RSA ≥ 2048 Bit oder ECDSA) und SHA-256-Signatur ausstellen.",
+            fix_steps=["Neuen Schlüssel erzeugen (RSA 2048/3072 Bit oder ECDSA P-256).",
+                       "Zertifikat bei der Zertifizierungsstelle neu ausstellen lassen (z. B. Let's Encrypt).",
+                       "Neues Zertifikat samt Zwischenzertifikaten einspielen und Webserver neu laden."],
+            owner_hint="Webhoster",
+            verify=f"`testssl.sh -S {asset}` zeigt bei Schlüssel und Signatur keine MEDIUM/HIGH-Bewertung.",
+            i18n={"en": dict(
+                title="TLS certificate is weak or misissued", evidence=f"testssl.sh -S {asset}: {lines}",
+                why="Weak keys/signatures or revoked certificates undermine the protection of the connection.",
+                fix_summary="Issue a new certificate with a current key (RSA ≥ 2048 bit or ECDSA) and a SHA-256 signature.",
+                fix_steps=["Generate a new key (RSA 2048/3072 bit or ECDSA P-256).",
+                           "Have the certificate re-issued by the certificate authority (e.g. Let's Encrypt).",
+                           "Install the new certificate with its intermediates and reload the web server."],
+                owner_hint="Web host",
+                verify=f"`testssl.sh -S {asset}` shows no MEDIUM/HIGH rating for key and signature.")}))
+    return out, None
+
+
+def run_testssl(prober, cfg, host: str, ip: str, port: int) -> tuple[list[Finding], dict]:
+    """Gate, then run testssl.sh against one endpoint. Returns (findings, status)."""
+    status = {"target": f"{host}:{port}", "tool": "testssl.sh"}
+    exe = testssl_bin()
+    if not exe or not cfg.scanner.get("use_testssl", True):
+        return [], {**status, "error": "not installed"}
+    env = tool_env()
+    miss = missing_binaries(NEEDS, env)
+    if not any(shutil.which(b, path=env["PATH"]) for b in DNS_CLI):
+        miss.append("dig/host/drill")
+    if miss:
+        return [], {**status, "error": "missing " + ", ".join(miss)}
+    prober.authorize(host, ip)  # allowlist + public-IP gate, before the first packet
+    with tempfile.TemporaryDirectory() as d:
+        jf = Path(d) / "t.json"
+        cmd = ["bash", exe, *ARGS, "--user-agent", cfg.user_agent, "--ip", ip, "--jsonfile", str(jf), f"{host}:{port}"]
+        try:
+            subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
+            rows = json.loads(jf.read_text()) if jf.exists() else None
+        except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+            return [], {**status, "error": type(e).__name__}
+    if rows is None:
+        return [], {**status, "error": "no output"}
+    findings, err = parse_testssl(rows, host, port)
+    if err:
+        return [], {**status, "error": err}
+    return findings, {**status, "findings": len(findings)}
+
+
+def testssl_version() -> str | None:
+    exe = testssl_bin()
+    if not exe:
+        return None
+    try:
+        m = re.search(r'VERSION="([^"]+)"', Path(exe).read_text(errors="replace")[:200000])
+        return m.group(1) if m else PINNED
+    except OSError:
+        return None

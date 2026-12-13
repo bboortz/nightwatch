@@ -9,7 +9,7 @@ from pathlib import Path
 CONFIRMED = "confirmed"
 LIKELY = "likely"
 
-AREAS = ("services", "web", "mail", "certificates", "vulnerabilities", "discovery")
+AREAS = ("services", "web", "mail", "dns", "certificates", "vulnerabilities", "discovery")
 
 
 @dataclass

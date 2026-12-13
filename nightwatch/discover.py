@@ -65,11 +65,14 @@ def discover(cfg: Config, consent: Consent) -> dict:
     # minimise: keep only syntactically plain hostnames inside scope
     candidates = {h for h in candidates if "@" not in h and " " not in h and host_in_scope(consent, h)}
 
-    hosts = []
+    hosts, cname_only = [], []
     for h in sorted(candidates, key=lambda x: (x != d, x.count("."), x)):
         a = dns(h, "A", ua)
         aaaa = dns(h, "AAAA", ua)
         if not a and not aaaa:
+            cname = dns(h, "CNAME", ua)
+            if cname:  # name exists but points nowhere usable: dangling-CNAME candidate
+                cname_only.append({"host": h, "cname": cname})
             continue
         hosts.append({"host": h, "a": a, "aaaa": aaaa, "cname": dns(h, "CNAME", ua),
                       "source": "ct" if h in crt else ("subfinder" if h in sf else "dns")})
@@ -86,6 +89,7 @@ def discover(cfg: Config, consent: Consent) -> dict:
         "dns": {"mx": dns(d, "MX", ua), "txt": dns(d, "TXT", ua), "caa": dns(d, "CAA", ua),
                 "dmarc": dns(f"_dmarc.{d}", "TXT", ua)},
         "hosts": hosts[:max_hosts],
+        "cname_only": cname_only,
         "hosts_truncated": max(0, len(hosts) - max_hosts),
         "sources": {"crt.sh": len(crt), "subfinder": len(sf), "subfinder_version": sf_ver},
     }
