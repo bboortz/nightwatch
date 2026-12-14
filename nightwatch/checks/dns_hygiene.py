@@ -5,7 +5,10 @@ never a packet to the client's own servers. Names outside the consented
 domain are only looked up to resolve the domain's own records (SPF includes,
 CNAME targets).
 
-`check_dns()` takes a resolver object so tests run on canned records.
+`check_dns()` takes a resolver object so tests run on canned records. A resolver
+raises net.DnsLookupError when a lookup itself failed; that is never read as
+"no record". Findings that would rest on a failed lookup are dropped and the
+status carries `error: dns_lookup_failed` instead of a finding count.
 """
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ import re
 
 from ..config import Consent, require_in_scope
 from ..model import CONFIRMED, LIKELY, Finding
+from ..net import DnsLookupError
 
 OWNER_DE, OWNER_EN = "Mail-Admin / DNS-Verwalter", "Mail admin / DNS manager"
 DNS_OWNER_DE, DNS_OWNER_EN = "DNS-Verwalter", "DNS manager"
@@ -34,8 +38,9 @@ class DohResolver:
         self.ua = ua
 
     def lookup(self, name: str, rtype: str) -> list[str]:
-        from ..net import dns
-        return dns(name, rtype, self.ua)
+        """Records of `rtype` at `name`; [] only for a real empty answer, DnsLookupError on failure."""
+        from ..net import dns_strict
+        return dns_strict(name, rtype, self.ua)
 
     def rcode(self, name: str) -> int | None:
         from ..net import dns_rcode
@@ -71,7 +76,9 @@ def _f(check, severity, asset, de, en, confidence=CONFIRMED, area="mail", owner=
                    owner_hint=owner[0], **de, i18n={"en": dict(owner_hint=owner[1], **en)})
 
 
-def mail_findings(domain: str, mx: list[str], txt: list[str], dmarc_txt: list[str], resolver=None) -> list[Finding]:
+def mail_findings(domain: str, mx: list[str], txt: list[str], dmarc_txt: list[str], resolver=None,
+                  failed: list | None = None) -> list[Finding]:
+    """`failed` collects lookups that failed while counting SPF lookups (the count is then skipped)."""
     d = domain
     sends_mail = bool(mx)
     spf = [t for t in txt if t.lower().startswith("v=spf1")]
@@ -128,8 +135,14 @@ def mail_findings(domain: str, mx: list[str], txt: list[str], dmarc_txt: list[st
                 fix_summary="End the SPF record with `-all` or `~all`.",
                 fix_steps=["Change the end of the SPF record to `~all` (test phase) and later to `-all`."],
                 verify=f"`dig +short TXT {d}` ends with `-all` or `~all`.")))
+        n = 0
         if resolver is not None:
-            n = spf_lookup_count(rec, resolver)
+            try:
+                n = spf_lookup_count(rec, resolver)
+            except DnsLookupError as e:
+                if failed is not None:
+                    failed.append(str(e))
+                n = 0  # unknown: no claim
             if n > SPF_LOOKUP_LIMIT:
                 out.append(_f("mail.spf_too_many_lookups", "medium", d, dict(
                     title="SPF-Eintrag braucht zu viele DNS-Abfragen",
@@ -233,7 +246,7 @@ def dkim_finding(domain: str, mx: list[str], found: list[str]) -> list[Finding]:
 
 # ---------------------------------------------------------------- dangling CNAME
 
-def dangling_findings(cname_only: list[dict], resolver) -> list[Finding]:
+def dangling_findings(cname_only: list[dict], resolver, failed: list | None = None) -> list[Finding]:
     """`cname_only` = discovered names with a CNAME but no A/AAAA: [{"host", "cname": [chain]}]."""
     out = []
     for h in cname_only:
@@ -241,7 +254,12 @@ def dangling_findings(cname_only: list[dict], resolver) -> list[Finding]:
         if not chain:
             continue
         target = chain[-1]
-        if resolver.lookup(target, "A") or resolver.lookup(target, "AAAA"):
+        try:
+            if resolver.lookup(target, "A") or resolver.lookup(target, "AAAA"):
+                continue
+        except DnsLookupError as e:  # no claim either way
+            if failed is not None:
+                failed.append(str(e))
             continue
         rc = resolver.rcode(target)
         if rc not in (0, 3):  # lookup failed or SERVFAIL: no claim either way
@@ -278,16 +296,48 @@ def dangling_findings(cname_only: list[dict], resolver) -> list[Finding]:
 # ---------------------------------------------------------------- entry point
 
 def check_dns(consent: Consent, disc: dict, resolver) -> tuple[list[Finding], dict]:
-    """All DNS hygiene checks for the consented apex domain. Returns (findings, status)."""
+    """All DNS hygiene checks for the consented apex domain. Returns (findings, status).
+
+    Discovery's DNS answers are reused when non-empty. An empty answer is asked
+    again through `resolver`, which can tell "no record" from "lookup failed" –
+    discovery's lookups cannot.
+    """
     d = disc["domain"]
     require_in_scope(consent, d)  # allowlist gate before the first lookup
     for h in disc.get("cname_only", []):
         require_in_scope(consent, h["host"])
     dn = disc.get("dns", {})
-    mx = dn.get("mx", [])
-    findings = mail_findings(d, mx, dn.get("txt", []), dn.get("dmarc", []), resolver)
-    found = dkim_selectors_found(d, resolver) if mx else []
-    findings += dkim_finding(d, mx, found)
-    findings += dangling_findings(disc.get("cname_only", []), resolver)
-    return findings, {"target": d, "tool": "dns", "findings": len(findings), "dkim_selectors": found,
-                      "cname_checked": len(disc.get("cname_only", []))}
+    failed: list[str] = []
+
+    def answer(name, rtype, have):
+        if have:
+            return have
+        try:
+            return resolver.lookup(name, rtype)
+        except DnsLookupError as e:
+            failed.append(str(e))
+            return None
+
+    mx = answer(d, "MX", dn.get("mx"))
+    txt = answer(d, "TXT", dn.get("txt"))
+    dmarc = answer(f"_dmarc.{d}", "TXT", dn.get("dmarc"))
+    findings = mail_findings(d, mx or [], txt or [], dmarc or [], resolver, failed)
+    # drop what rests on a failed lookup: severity of every mail finding depends on MX
+    if mx is None:
+        findings = []
+    if txt is None:
+        findings = [f for f in findings if not f.check.startswith("mail.spf")]
+    if dmarc is None:
+        findings = [f for f in findings if not f.check.startswith("mail.dmarc")]
+    found: list[str] = []
+    if mx:
+        try:
+            found = dkim_selectors_found(d, resolver)
+            findings += dkim_finding(d, mx, found)
+        except DnsLookupError as e:
+            failed.append(str(e))
+    findings += dangling_findings(disc.get("cname_only", []), resolver, failed)
+    status = {"target": d, "tool": "dns", "dkim_selectors": found, "cname_checked": len(disc.get("cname_only", []))}
+    if failed:
+        return findings, {**status, "error": "dns_lookup_failed", "failed_lookups": failed[:10]}
+    return findings, {**status, "findings": len(findings)}

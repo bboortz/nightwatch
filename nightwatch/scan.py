@@ -336,7 +336,7 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
     coverage["dns"].append(st)
     # de-duplicate by id
     uniq = {f.id: f for f in findings}
-    tools = {"testssl.sh": testssl_version() if coverage["testssl.sh"] else None,
+    tools = {"testssl.sh": testssl_version() if any("error" not in c for c in coverage["testssl.sh"]) else None,
              "ssh-audit": SSH_AUDIT_PINNED if any("error" not in c for c in coverage["ssh-audit"]) else None}
     return {"findings": list(uniq.values()), "services": services, "probes": p.count,
             "skipped_private": skipped, "tools": tools, "coverage": coverage}

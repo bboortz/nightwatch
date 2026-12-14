@@ -141,17 +141,24 @@ def _doh(name: str, rtype: str, ua: str) -> dict | None:
         return None
 
 
+class DnsLookupError(Exception):
+    """The DNS lookup itself failed (resolver unreachable, SERVFAIL, bad answer) – not "no records"."""
+
+
 def dns_rcode(name: str, ua: str) -> int | None:
     """DNS response code for `name` (0 NOERROR, 3 NXDOMAIN); None if the lookup itself failed."""
     data = _doh(name, "A", ua)
     return data.get("Status") if isinstance(data, dict) else None
 
 
-def dns(name: str, rtype: str, ua: str) -> list[str]:
-    """DNS lookup via DNS-over-HTTPS (no dig on the box); passive for the target."""
+def dns_strict(name: str, rtype: str, ua: str) -> list[str]:
+    """Like dns(), but raises DnsLookupError when the lookup failed instead of returning [].
+
+    NOERROR (0) and NXDOMAIN (3) are answers; anything else (no response, SERVFAIL, REFUSED) is not.
+    """
     data = _doh(name, rtype, ua)
-    if data is None:
-        return []
+    if not isinstance(data, dict) or data.get("Status") not in (0, 3):
+        raise DnsLookupError(f"{rtype} {name}")
     want = _TYPES[rtype]
     out = []
     for a in data.get("Answer", []) or []:
@@ -161,3 +168,15 @@ def dns(name: str, rtype: str, ua: str) -> list[str]:
                 v = "".join(p for p in v.split('"') if p.strip() or p == " ") if v.startswith('"') else v
             out.append(v.rstrip("."))
     return out
+
+
+def dns(name: str, rtype: str, ua: str) -> list[str]:
+    """DNS lookup via DNS-over-HTTPS (no dig on the box); passive for the target.
+
+    Returns [] on lookup failure too – callers that turn an empty answer into a
+    finding must use dns_strict() (see checks/dns_hygiene.py).
+    """
+    try:
+        return dns_strict(name, rtype, ua)
+    except DnsLookupError:
+        return []

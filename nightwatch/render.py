@@ -43,8 +43,8 @@ L = {
             "Offene Ports: TCP-Verbindungsaufbau zu ausgewählten Fernzugriffs-, Datenbank- und Webports, nur freiwillig gesendete Banner gelesen",
             "Web: wenige harmlose GET-Anfragen je Host (Admin-Seiten, .git/.env); Sicherheits-Header HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy",
             "TLS/Zertifikate: Handshake, Ablaufdatum, Gültigkeit; testssl.sh (nur -p -s -S): Protokollversionen, schwache Cipher-Gruppen, Schlüssel/Signatur des Zertifikats",
-            "SSH: ssh-audit (ein Schlüsseltausch, keine Anmeldung, kein Verbindungsraten-Test): Schlüsseltausch-, Host-Schlüssel-, MAC- und Cipher-Auswahl, OpenSSH-Alter",
-            "Mail/DNS: SPF (Vorhandensein, Strenge, Anzahl DNS-Abfragen), DMARC (Richtlinie), DKIM (gängige Selektoren, best effort), verwaiste CNAME-Einträge",
+            "SSH: ssh-audit (wenige Verbindungen mit Schlüsseltausch, keine Anmeldung, kein Verbindungsraten-Test): Schlüsseltausch-, Host-Schlüssel-, MAC- und Cipher-Auswahl, OpenSSH-Alter",
+            "Mail/DNS: SPF (Vorhandensein, Strenge, Anzahl DNS-Abfragen), DMARC (Richtlinie), DKIM (gängige Selektoren, ohne Gewähr), verwaiste CNAME-Einträge",
             "Bekannte Schwachstellen: NVD, CISA-KEV-Liste, EPSS-Werte (lokal zwischengespeichert)",
         ],
         "inv": ("Gefundene Hosts: {hosts} · davon von außen geprüft: {scanned} · offene Dienste: {services}"
@@ -54,9 +54,18 @@ L = {
         "tools": "Werkzeugversionen", "sources": "Datenquellen", "as_of": "Stand",
         "cov": {"testssl.sh": "TLS-Tiefenprüfung (testssl.sh)", "ssh-audit": "SSH-Konfiguration (ssh-audit)",
                 "headers": "Sicherheits-Header", "dns": "DNS-Hygiene (SPF/DMARC/DKIM/CNAME)"},
-        "cov_ok": "{n} Ziel(e) geprüft, {f} Fund/Funde", "cov_none": "kein passendes Ziel gefunden",
+        "cov_ok": "{n} {nt} geprüft, {f} {ft}", "cov_none": "kein passendes Ziel gefunden",
+        "cov_nt": ("Ziel", "Ziele"), "cov_ft": ("Fund", "Funde"),
         "cov_err": "nicht durchgeführt bei {t}: {e}", "cov_skip": "{n} übersprungen (keine Seite mit Inhalt)",
-        "cov_dkim": "DKIM-Selektoren gefunden: {s}",
+        "cov_dkim": "DKIM-Selektoren gefunden: {s}", "cov_exit": "Exit-Code {c}",
+        "err": {"not_installed": "Werkzeug nicht installiert", "disabled": "in der Konfiguration abgeschaltet",
+                "missing_deps": "benötigte Programme fehlen", "timeout": "Zeitüberschreitung",
+                "tool_failed": "Werkzeug ließ sich nicht starten", "no_output": "keine Ausgabe",
+                "invalid_output": "Ausgabe nicht lesbar",
+                "incomplete_output": "Ausgabe unvollständig (Prüfung vorzeitig abgebrochen)",
+                "tool_fatal": "Werkzeug hat die Prüfung mit einem Fehler abgebrochen",
+                "no_tls": "kein TLS-Handshake auf diesem Port", "no_ssh": "kein SSH-Handshake auf diesem Port",
+                "dns_lookup_failed": "DNS-Abfragen fehlgeschlagen, davon abhängige Prüfungen ausgelassen"},
         "footer": ("Scan-Zeitpunkt: {ts}. Ergebnisse wurden ausschließlich mit nicht-invasiven Prüfungen und mit "
                    "Einwilligung ({consent}) erhoben. Vertraulich."),
         "name": "Deutsch",
@@ -84,7 +93,7 @@ L = {
             "Open ports: TCP connects to selected remote-access, database and web ports; only banners the service sends by itself are read",
             "Web: a few harmless GET requests per host (admin pages, .git/.env); security headers HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy",
             "TLS/certificates: handshake, expiry date, validity; testssl.sh (-p -s -S only): protocol versions, weak cipher groups, certificate key/signature",
-            "SSH: ssh-audit (one key exchange, no login, no connection-rate test): key exchange, host key, MAC and cipher selection, OpenSSH age",
+            "SSH: ssh-audit (a few connections with key exchange, no login, no connection-rate test): key exchange, host key, MAC and cipher selection, OpenSSH age",
             "Mail/DNS: SPF (presence, strictness, DNS lookup count), DMARC (policy), DKIM (common selectors, best effort), dangling CNAME records",
             "Known vulnerabilities: NVD, CISA KEV list, EPSS scores (cached locally)",
         ],
@@ -95,9 +104,18 @@ L = {
         "tools": "Tool versions", "sources": "Data sources", "as_of": "as of",
         "cov": {"testssl.sh": "TLS deep check (testssl.sh)", "ssh-audit": "SSH configuration (ssh-audit)",
                 "headers": "Security headers", "dns": "DNS hygiene (SPF/DMARC/DKIM/CNAME)"},
-        "cov_ok": "{n} target(s) checked, {f} finding(s)", "cov_none": "no matching target found",
+        "cov_ok": "{n} {nt} checked, {f} {ft}", "cov_none": "no matching target found",
+        "cov_nt": ("target", "targets"), "cov_ft": ("finding", "findings"),
         "cov_err": "not run on {t}: {e}", "cov_skip": "{n} skipped (no page with content)",
-        "cov_dkim": "DKIM selectors found: {s}",
+        "cov_dkim": "DKIM selectors found: {s}", "cov_exit": "exit code {c}",
+        "err": {"not_installed": "tool not installed", "disabled": "turned off in the configuration",
+                "missing_deps": "required programs missing", "timeout": "timed out",
+                "tool_failed": "tool could not be started", "no_output": "no output",
+                "invalid_output": "output not readable",
+                "incomplete_output": "incomplete output (check stopped partway)",
+                "tool_fatal": "tool stopped the check with an error",
+                "no_tls": "no TLS handshake on this port", "no_ssh": "no SSH handshake on this port",
+                "dns_lookup_failed": "DNS lookups failed, dependent checks left out"},
         "footer": ("Scan time: {ts}. Results were collected only with non-intrusive checks and with "
                    "consent ({consent}). Confidential."),
         "name": "English",
@@ -198,6 +216,19 @@ def _llm_wording(cfg: Config, findings: list[Finding]) -> None:
         return
 
 
+def _err_text(r: dict, t: dict) -> str:
+    """Status row -> localized reason. Known codes are translated; unknown values pass through."""
+    e = t["err"].get(r["error"], r["error"])
+    extra = [r["detail"]] if r.get("detail") else []
+    if r.get("exit_code"):
+        extra.append(t["cov_exit"].format(c=r["exit_code"]))
+    return f"{e} ({', '.join(extra)})" if extra else e
+
+
+def _plural(n: int, forms: tuple[str, str]) -> str:
+    return forms[0] if n == 1 else forms[1]
+
+
 def _coverage(cov: dict, t: dict) -> list[str]:
     """One line per Tier 1 tool: what it ran against and what it found – a clean result is stated, not implied."""
     out = []
@@ -208,10 +239,12 @@ def _coverage(cov: dict, t: dict) -> list[str]:
         done = [r for r in rows if "findings" in r]
         errs = [r for r in rows if "error" in r]
         skipped = [r for r in rows if "skipped" in r]
-        parts = [t["cov_ok"].format(n=len(done), f=sum(r["findings"] for r in done))] if done else []
+        nf = sum(r["findings"] for r in done)
+        parts = [t["cov_ok"].format(n=len(done), nt=_plural(len(done), t["cov_nt"]), f=nf,
+                                    ft=_plural(nf, t["cov_ft"]))] if done else []
         if skipped:
             parts.append(t["cov_skip"].format(n=len(skipped)))
-        parts += [t["cov_err"].format(t=r["target"], e=r["error"]) for r in errs]
+        parts += [t["cov_err"].format(t=r["target"], e=_err_text(r, t)) for r in errs]
         sel = [s for r in done for s in r.get("dkim_selectors", [])]
         if sel:
             parts.append(t["cov_dkim"].format(s=", ".join(sel)))

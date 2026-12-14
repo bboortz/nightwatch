@@ -1,7 +1,8 @@
 """ssh-audit – SSH configuration audit of each discovered SSH port (Tier 1).
 
-ssh-audit performs one SSH key exchange per probe and reads the algorithm
-lists the server advertises. It never authenticates. We always pass
+ssh-audit opens a few SSH connections (the key exchange plus host-key and
+group-exchange modulus tests) and reads the algorithm lists the server
+advertises. It never authenticates. We always pass
 `--skip-rate-test`, so the DHEat connection-rate test (many parallel
 connections) never runs.
 
@@ -112,10 +113,11 @@ def parse_ssh_audit(data: dict, host: str, port: int) -> list[Finding]:
 
 
 def run_ssh_audit(prober, host: str, ip: str, port: int) -> tuple[list[Finding], dict]:
+    """Gate, then run ssh-audit. status["error"] is a stable code (render.L[..]["err"])."""
     status = {"target": f"{host}:{port}", "tool": "ssh-audit"}
     cmd = ssh_audit_cmd()
     if not cmd:
-        return [], {**status, "error": "not installed"}
+        return [], {**status, "error": "not_installed"}
     prober.authorize(host, ip)  # allowlist + public-IP gate, before the first packet
     env = tool_env()
     if cmd[0] == sys.executable:
@@ -123,10 +125,19 @@ def run_ssh_audit(prober, host: str, ip: str, port: int) -> tuple[list[Finding],
     try:
         # exit codes 0-3 = good/warn/fail findings; the JSON is on stdout either way
         p = subprocess.run([*cmd, *ARGS, "-p", str(port), ip], capture_output=True, text=True, timeout=90, env=env)
+    except subprocess.TimeoutExpired:
+        return [], {**status, "error": "timeout"}
+    except OSError:
+        return [], {**status, "error": "tool_failed"}
+    if p.returncode not in (0, 1, 2, 3):
+        status["exit_code"] = p.returncode
+    if not p.stdout.strip():
+        return [], {**status, "error": "no_output"}
+    try:
         data = json.loads(p.stdout)
-    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
-        return [], {**status, "error": type(e).__name__}
+    except ValueError:
+        return [], {**status, "error": "invalid_output"}
     if not isinstance(data, dict) or "banner" not in data:
-        return [], {**status, "error": "no SSH handshake"}
+        return [], {**status, "error": "no_ssh"}
     findings = parse_ssh_audit(data, host, port)
     return findings, {**status, "findings": len(findings)}

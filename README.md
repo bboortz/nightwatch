@@ -7,7 +7,7 @@ A throwaway prototype: **one command turns one allowlisted domain into an HTML r
 ## Guardrails (built in, not optional)
 
 - **Allowlist only.** `run` refuses any domain that has no entry in the config's `[[allowlist]]` with `granted_by`, `granted_on`, `contact` and `reference` (exit code 2, nothing is sent over the network). During the scan, every host is checked again (`require_in_scope`: only the domain, its subdomains and explicitly consented IP ranges; only public IPs) before the first packet, including before the external tools testssl.sh and ssh-audit are started.
-- **Non-intrusive.** The scan only opens TCP connections, reads banners that services send anyway, does TLS handshakes, sends a few GET requests per host, runs `testssl.sh -p -s -S` (protocols, cipher categories, certificate; no `-U` vulnerability probes) and `ssh-audit --skip-rate-test` (one key exchange; never the connection-flood test), and reads public DNS records. There is no exploitation, no login attempts, no brute force and no fuzzing.
+- **Non-intrusive.** The scan only opens TCP connections, reads banners that services send anyway, does TLS handshakes, sends a few GET requests per host, runs `testssl.sh -p -s -S` (protocols, cipher categories, certificate; no `-U` vulnerability probes) and `ssh-audit --skip-rate-test` (a few connections with key exchange and host-key/modulus tests; never the connection-flood test), and reads public DNS records. There is no exploitation, no login attempts, no brute force and no fuzzing.
 - **Rate-limited** (`[rate].requests_per_second`, default 2/s), and every request sends a **scanner user agent with a contact address** (`[scanner]`). The config will not load unless the user agent contains the contact address.
 - **"likely" label.** Every CVE match based on a version banner is marked `likely`, never `confirmed`.
 - **Data protection.** Results stay local in `data/` (git-ignored). `python -m nightwatch delete <domain>` deletes all stored results for a domain.
@@ -15,7 +15,7 @@ A throwaway prototype: **one command turns one allowlisted domain into an HTML r
 
 ## Running from a clean machine
 
-Requirements: Linux or macOS, **Python ≥ 3.11** (nightwatch itself is standard library only), `bash`, `openssl`, `curl`, `unzip`. For testssl.sh also `hexdump`, `ps` and one of `dig`/`host`/`drill` (Debian/Ubuntu: `apt install bsdextrautils procps dnsutils`; most desktops already have them). If one is missing, the report says "testssl.sh: not run … missing hexdump" instead of pretending the check passed.
+Requirements: Linux or macOS, **Python ≥ 3.11** (nightwatch itself is standard library only), `bash`, `openssl`, `curl`, `unzip`. For testssl.sh also `hexdump`, `ps` and one of `dig`/`host`/`drill` (Debian/Ubuntu: `apt install bsdextrautils procps dnsutils`; most desktops already have them). If one is missing, the report says "testssl.sh: not run … required programs missing (hexdump)" instead of pretending the check passed.
 
 ```bash
 git clone https://github.com/bboortz/nightwatch && cd nightwatch
@@ -88,7 +88,7 @@ Choices made (Benni can override):
 - **HSTS is reported once**, by the header probe, not by testssl.sh too (testssl runs without `-h`). **Certificate validity and expiry** stay with the in-process TLS handshake so they work without testssl.sh; testssl adds key/signature/revocation quality.
 - **The header probe reuses the `GET /` the scanner already sends** instead of a separate HEAD (`curl -I`) request: same headers, one request fewer, and no HEAD-vs-GET differences (some servers answer HEAD with 405).
 - **testssl.sh now runs on every HTTPS host**, not just the apex and `www` (≈40 s each). `max_hosts` still caps the total.
-- testssl.sh and ssh-audit do their own handshakes outside the 2 req/s limiter; each run counts as one gated probe. Both are small: a few dozen handshakes per endpoint for testssl, one key exchange for ssh-audit.
+- testssl.sh and ssh-audit do their own handshakes outside the 2 req/s limiter; each run counts as one gated probe. Both are small: a few dozen handshakes per endpoint for testssl, a handful of connections for ssh-audit.
 
 ## Defaults for open questions (Benni can override)
 
@@ -104,7 +104,7 @@ Choices made (Benni can override):
 
 ## Sample report
 
-[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-13 with the Tier 1 checks, consent recorded in the config, run time 176 s). It is compared with the 2026-12-12 scan; none of the earlier findings has been closed yet. Raw JSON stays local in `data/`.
+[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-14 with the reworked Tier 1 checks, consent recorded in the config, run time 172 s). It is compared with the 2026-12-13 Tier 1 scan; none of the earlier findings has been closed yet. Raw JSON stays local in `data/`.
 
 Hand-verification (curl, DNS with `drill`, TCP banner and a raw SSH `KEXINIT` read, `openssl s_client`):
 
@@ -119,13 +119,14 @@ Hand-verification (curl, DNS with `drill`, TCP banner and a raw SSH `KEXINIT` re
 | **New (DNS hygiene):** no DKIM key under 21 common selectors (`likely`) | `MBO0001._domainkey` and the others return no record. Only a header of a mail Benni sends can confirm the real selector, so the finding stays "likely" |
 
 Tier 1 checks that came back clean (stated in "What was checked"):
-- **testssl.sh:** `benni.tech:443` (now behind BunnyCDN) and `www.benni.tech:443` offer TLS 1.2/1.3 only, no weak cipher groups, Let's Encrypt ECDSA P-256 / SHA-384. `trx.benni.tech:443` is open but does not speak TLS (`openssl s_client`: no peer certificate), so it is listed as "not run: no TLS handshake".
+- **testssl.sh:** `benni.tech:443` (now behind BunnyCDN) and `www.benni.tech:443` offer TLS 1.2/1.3 only, no weak cipher groups, Let's Encrypt ECDSA P-256 / SHA-384. `trx.benni.tech:443` is open but does not speak TLS (`openssl s_client`: no peer certificate), so it is listed as "not run: no TLS handshake on this port" (testssl.sh's own "doesn't seem to be a TLS/SSL enabled server" message; exit code shown).
 - **Security headers:** `benni.tech` sends all five (HSTS 2 years, CSP `default-src 'none'`, XFO DENY, nosniff, `no-referrer`). `www` only redirects (301), so it is not judged.
 - **SPF:** `v=spf1 include:mailbox.org ~all` (2 DNS lookups including the nested `mx`, limit 10). **Dangling CNAMEs:** none.
 
 Bugs found while building Tier 1:
 - **The 2026-12-12 sample listed "testssl.sh 3.2.5" as used, but testssl.sh had never run.** It aborted at start-up ("You need to install hexdump") and the wrapper read the missing output as "no old protocols". Tool failures are now visible in the report, and testssl.sh starts with a clean environment.
 - An open port without TLS made testssl.sh say "not offered" for everything, which first read as clean. It is now "not run".
+- Reviewer iteration 1 (2026-12-14): a testssl.sh run that stopped partway, an empty/WARN-only output, and DNS outages could still read as clean or produce false findings. Missing sections are now "incomplete output", "no TLS" needs positive evidence, failed DNS lookups suppress dependent findings, and error reasons are translated codes.
 
 Earlier false positives (2026-12-12): NVD CVEs outside the version range, a 502 error page as "served unencrypted", a 301 redirect as "missing security headers".
 

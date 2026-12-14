@@ -51,9 +51,9 @@ class TestsslTest(unittest.TestCase, EnglishMixin):
                      "finding": "192.0.2.20:443 doesn't seem to be a TLS/SSL enabled server."})
         f, err = tls.parse_testssl(rows, "h.example", 443)
         self.assertEqual(f, [])
-        self.assertIn("no TLS", err)
+        self.assertEqual(err, "no_tls")
         f, err = tls.parse_testssl([r for r in rows if r["id"] != "optimal_proto"], "h.example", 443)
-        self.assertIn("no TLS", err)
+        self.assertEqual(err, "no_tls")  # all six protocol rows present and "not offered"
 
     def test_deprecated_protocols(self):
         f, _ = tls.parse_testssl(self.rows(TLS1=("offered", "LOW"), TLS1_1=("offered (deprecated)", "LOW")), "h.example", 443)
@@ -85,7 +85,7 @@ class TestsslTest(unittest.TestCase, EnglishMixin):
         rows = [{"id": "scanProblem", "severity": "FATAL", "finding": "Neither 'dig', 'host', 'drill' nor 'nslookup' is present"}]
         f, err = tls.parse_testssl(rows, "h.example", 443)
         self.assertEqual(f, [])
-        self.assertIn("dig", err)
+        self.assertEqual(err, "tool_fatal")  # raw tool text never reaches the report
 
     def test_english_text(self):
         f, _ = tls.parse_testssl(self.rows(TLS1=("offered", "LOW"), cipherlist_LOW=("offered", "HIGH"),
@@ -300,7 +300,9 @@ class IntegrationTest(unittest.TestCase):
 
     def findings(self):
         f = ssh.parse_ssh_audit(load("ssh_audit_openssh66.json"), "trx.example.de", 22)
-        f += tls.parse_testssl([{"id": "TLS1", "severity": "LOW", "finding": "offered"}], "example.de", 443)[0]
+        rows = load("testssl_clean.json")
+        next(r for r in rows if r["id"] == "TLS1").update(finding="offered", severity="LOW")
+        f += tls.parse_testssl(rows, "example.de", 443)[0]
         f += headers.header_findings("example.de", 443, "https://example.de/", 200, {})
         d = disc(dmarc=[])
         d["cname_only"] = [{"host": "old.example.de", "cname": ["gone.herokuapp.com"]}]
@@ -326,17 +328,17 @@ class IntegrationTest(unittest.TestCase):
                   "DKIM selectors found: selector1"):
             self.assertIn(s, en)
         for s in ("SSH-Server bietet unsichere Algorithmen an", "Verwaister DNS-Eintrag", "SSH-Konfiguration (ssh-audit)",
-                  "1 Ziel(e) geprüft"):
+                  "1 Ziel geprüft, 1 Fund", "2 Funde"):
             self.assertIn(s, de)
 
     def test_clean_tool_is_stated_and_errors_are_visible(self):
         run = rank({"domain": "example.de", "scan_date": "2026-12-13", "findings": []})
-        run["coverage"] = {"testssl.sh": [{"target": "example.de:443", "error": "missing hexdump"}],
+        run["coverage"] = {"testssl.sh": [{"target": "example.de:443", "error": "missing_deps", "detail": "hexdump"}],
                            "ssh-audit": [], "headers": [{"target": "example.de:443", "findings": 0}]}
         en = render(self.cfg, run, "en")
-        self.assertIn("not run on example.de:443: missing hexdump", en)
+        self.assertIn("not run on example.de:443: required programs missing (hexdump)", en)
         self.assertIn("SSH configuration (ssh-audit): no matching target found", en)
-        self.assertIn("1 target(s) checked, 0 finding(s)", en)
+        self.assertIn("1 target checked, 0 findings", en)
 
 
 if __name__ == "__main__":

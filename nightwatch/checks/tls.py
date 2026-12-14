@@ -41,6 +41,9 @@ CERT_OWNED_ELSEWHERE = {"cert_chain_of_trust", "cert_trust", "cert_trust_wildcar
                         "cert_notAfter", "cert_notBefore"}
 BAD = {"MEDIUM": "medium", "HIGH": "high", "CRITICAL": "high"}
 SEV_ORDER = {"low": 1, "medium": 2, "high": 3}
+PROTOCOLS = ("SSLv2", "SSLv3", "TLS1", "TLS1_1", "TLS1_2", "TLS1_3")
+# one predicate per requested section: -p protocols, -s cipher categories, -S certificate
+SECTIONS = (lambda i: i in PROTOCOLS, lambda i: i.startswith("cipherlist_"), lambda i: i.startswith("cert_"))
 
 
 def testssl_bin() -> str | None:
@@ -57,19 +60,33 @@ def _worst(sevs) -> str:
     return max(sevs, key=lambda s: SEV_ORDER.get(s, 0))
 
 
+def _not_offered(row: dict) -> bool:
+    return str(row.get("finding", "")).lower().startswith("not offered")
+
+
 def parse_testssl(rows: list[dict], host: str, port: int) -> tuple[list[Finding], str | None]:
-    """testssl.sh JSON rows -> findings. Returns (findings, error or None)."""
-    fatal = [r for r in rows if r.get("severity") == "FATAL"]
-    if fatal:
-        return [], str(fatal[0].get("finding", "fatal error"))[:200]
+    """testssl.sh JSON rows -> findings. Returns (findings, error code or None).
+
+    Error codes (rendered per language in render.L[..]["err"]):
+      tool_fatal         testssl.sh reported a FATAL row (raw text is not put into the report)
+      no_tls             the port demonstrably does not speak TLS
+      incomplete_output  a requested section (-p, -s, -S) has no rows – a run that stopped
+                         partway is never read as "nothing wrong"
+    """
+    if not isinstance(rows, list):
+        return [], "incomplete_output"
+    if any(r.get("severity") == "FATAL" for r in rows):
+        return [], "tool_fatal"
     asset = f"{host}:{port}"
     by_id = {str(r.get("id", "")).split(" ")[0]: r for r in rows}
-    # An open port that does not speak TLS yields "not offered" for everything – that is
-    # "could not check", never "clean".
-    protos = ("SSLv2", "SSLv3", "TLS1", "TLS1_1", "TLS1_2", "TLS1_3")
-    no_tls = "doesn't seem to be a tls/ssl enabled server" in str(by_id.get("optimal_proto", {}).get("finding", "")).lower()
-    if no_tls or not any(_offered(by_id[p]) for p in protos if p in by_id):
-        return [], "no TLS handshake on this port"
+    # "No TLS" is a statement about the client's server, so it needs positive evidence:
+    # testssl's own optimal_proto message, or all six protocol rows present and "not offered".
+    no_tls_msg = "doesn't seem to be a tls/ssl enabled server" in str(by_id.get("optimal_proto", {}).get("finding", "")).lower()
+    if no_tls_msg or (all(p in by_id for p in PROTOCOLS) and all(_not_offered(by_id[p]) for p in PROTOCOLS)):
+        return [], "no_tls"
+    for section in SECTIONS:
+        if not any(section(i) for i in by_id):
+            return [], "incomplete_output"
     out: list[Finding] = []
 
     old = [(OLD_PROTOCOLS[i]) for i in OLD_PROTOCOLS if i in by_id and _offered(by_id[i])]
@@ -145,28 +162,42 @@ def parse_testssl(rows: list[dict], host: str, port: int) -> tuple[list[Finding]
 
 
 def run_testssl(prober, cfg, host: str, ip: str, port: int) -> tuple[list[Finding], dict]:
-    """Gate, then run testssl.sh against one endpoint. Returns (findings, status)."""
+    """Gate, then run testssl.sh against one endpoint. Returns (findings, status).
+
+    status["error"] is a stable code (see parse_testssl and render.L[..]["err"]); free text
+    such as missing binary names goes into status["detail"], the exit code into "exit_code".
+    """
     status = {"target": f"{host}:{port}", "tool": "testssl.sh"}
+    if not cfg.scanner.get("use_testssl", True):
+        return [], {**status, "error": "disabled"}
     exe = testssl_bin()
-    if not exe or not cfg.scanner.get("use_testssl", True):
-        return [], {**status, "error": "not installed"}
+    if not exe:
+        return [], {**status, "error": "not_installed"}
     env = tool_env()
     miss = missing_binaries(NEEDS, env)
     if not any(shutil.which(b, path=env["PATH"]) for b in DNS_CLI):
         miss.append("dig/host/drill")
     if miss:
-        return [], {**status, "error": "missing " + ", ".join(miss)}
+        return [], {**status, "error": "missing_deps", "detail": ", ".join(miss)}
     prober.authorize(host, ip)  # allowlist + public-IP gate, before the first packet
     with tempfile.TemporaryDirectory() as d:
         jf = Path(d) / "t.json"
         cmd = ["bash", exe, *ARGS, "--user-agent", cfg.user_agent, "--ip", ip, "--jsonfile", str(jf), f"{host}:{port}"]
         try:
-            subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
-            rows = json.loads(jf.read_text()) if jf.exists() else None
-        except (subprocess.TimeoutExpired, OSError, ValueError) as e:
-            return [], {**status, "error": type(e).__name__}
-    if rows is None:
-        return [], {**status, "error": "no output"}
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
+        except subprocess.TimeoutExpired:
+            return [], {**status, "error": "timeout"}
+        except OSError:
+            return [], {**status, "error": "tool_failed"}
+        rc = p.returncode
+        if rc:
+            status["exit_code"] = rc
+        if not jf.exists():
+            return [], {**status, "error": "no_output"}
+        try:
+            rows = json.loads(jf.read_text())
+        except (OSError, ValueError):
+            return [], {**status, "error": "invalid_output"}
     findings, err = parse_testssl(rows, host, port)
     if err:
         return [], {**status, "error": err}
