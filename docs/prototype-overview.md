@@ -1,4 +1,6 @@
-# nightwatch – Exposure Check (prototype)
+# nightwatch – prototype overview (history)
+
+> This was the repository README while nightwatch was a throwaway prototype (Dec 2026). It is kept as the detailed design record: guardrails, every check, choices made, and the hand-verified sample. The current landing page is the [README](../README.md).
 
 A throwaway prototype: **one command turns one allowlisted domain into an HTML report in English and German** of prioritized, ticket-ready security findings. The report is 2–3 pages and prints to PDF. `nightwatch` is the working name only.
 
@@ -11,7 +13,7 @@ A throwaway prototype: **one command turns one allowlisted domain into an HTML r
 - **Rate-limited** (`[rate].requests_per_second`, default 2/s), and every request sends a **scanner user agent with a contact address** (`[scanner]`). The config will not load unless the user agent contains the contact address.
 - **"likely" label.** Every CVE match based on a version banner is marked `likely`, never `confirmed`.
 - **Data protection.** Results stay local in `data/` (git-ignored). `python -m nightwatch delete <domain>` deletes all stored results for a domain.
-- **Consent.** The draft template is in [`docs/einwilligung-vorlage.md`](docs/einwilligung-vorlage.md). **It has not been reviewed by a lawyer**, and that review is Benni's step before any use with a third party.
+- **Consent.** The draft template is in [`docs/einwilligung-vorlage.md`](einwilligung-vorlage.md). **It has not been reviewed by a lawyer**, and that review is Benni's step before any use with a third party.
 
 ## Running from a clean machine
 
@@ -75,7 +77,7 @@ Each finding has a title, asset, evidence, confidence (`confirmed`/`likely`), ex
 
 ## Tier 1 checks (`nightwatch/checks/`)
 
-Roadmap and tiers: [`docs/tool-roadmap.md`](docs/tool-roadmap.md). Each module has a pure parser (tested with canned tool output in `tests/fixtures/`) and a thin runner that passes the scope gate first. Findings have the same shape as all others and go through enrich → rank → render unchanged, in both languages. "What was checked" lists, per tool, how many targets were checked and how many findings came out, so a clean result is stated rather than implied, and a tool that could not run is named.
+Roadmap and tiers: [`tool-roadmap.md`](tool-roadmap.md). Each module has a pure parser (tested with canned tool output in `tests/fixtures/`) and a thin runner that passes the scope gate first. Findings have the same shape as all others and go through enrich → rank → render unchanged, in both languages. "What was checked" lists, per tool, how many targets were checked and how many findings came out, so a clean result is stated rather than implied, and a tool that could not run is named.
 
 | Tool | Runs against | Reports (check ids) |
 | --- | --- | --- |
@@ -88,7 +90,7 @@ Choices made (Benni can override):
 - **HSTS is reported once**, by the header probe, not by testssl.sh too (testssl runs without `-h`). **Certificate validity and expiry** stay with the in-process TLS handshake so they work without testssl.sh; testssl adds key/signature/revocation quality.
 - **The header probe reuses the `GET /` the scanner already sends** instead of a separate HEAD (`curl -I`) request: same headers, one request fewer, and no HEAD-vs-GET differences (some servers answer HEAD with 405).
 - **testssl.sh now runs on every HTTPS host**, not just the apex and `www` (≈40 s each). `max_hosts` still caps the total.
-- **Exit codes:** every external tool has an explicit list of accepted exit codes (testssl.sh 0/1, ssh-audit 0/2/3, subfinder 0); anything else is a tool error, and no findings are drawn from that run. testssl.sh exit 1 ("one ambiguous result") is accepted only if all three sections are complete. Details and upstream sources: "Exit code handling — audit" in `docs/tool-roadmap.md`.
+- **Exit codes:** every external tool has an explicit list of accepted exit codes (testssl.sh 0/1, ssh-audit 0/2/3, subfinder 0); anything else is a tool error, and no findings are drawn from that run. testssl.sh exit 1 ("one ambiguous result") is accepted only if all three sections are complete. Details and upstream sources: "Exit code handling — audit" in `tool-roadmap.md`.
 - testssl.sh and ssh-audit do their own handshakes outside the 2 req/s limiter; each run counts as one gated probe. Both are small: a few dozen handshakes per endpoint for testssl, a handful of connections for ssh-audit.
 
 ## Tier 2 checks
@@ -125,7 +127,7 @@ Choices made (Benni can override):
 
 ## Sample report
 
-[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-18 with the Tier 1 and Tier 2 checks after the Reviewer iteration 3 rework of both, consent recorded in the config, run time 232 s). It is compared with the earlier scans; none of the earlier findings has been closed yet (the old `web.sensitive_file` finding is carried by `web.exposed_path`). crt.sh answered this time: 14 names under the domain, 9 of them without a DNS record. The run goes through one hardened error path for real: `trx.benni.tech:443` is listed as "not fully checked: no TLS handshake on this port (exit code 1)". Raw JSON stays local in `data/`.
+[`samples/benni.tech.en.html`](../samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](../samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-18 with the Tier 1 and Tier 2 checks after the Reviewer iteration 3 rework of both, consent recorded in the config, run time 232 s). It is compared with the earlier scans; none of the earlier findings has been closed yet (the old `web.sensitive_file` finding is carried by `web.exposed_path`). crt.sh answered this time: 14 names under the domain, 9 of them without a DNS record. The run goes through one hardened error path for real: `trx.benni.tech:443` is listed as "not fully checked: no TLS handshake on this port (exit code 1)". Raw JSON stays local in `data/`.
 
 Hand-verification (curl, DNS with `drill`, TCP banner and a raw SSH `KEXINIT` read, `openssl s_client`):
 
