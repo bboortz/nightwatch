@@ -138,6 +138,28 @@ class RunTestsslTest(ToolCase):
         self.assertEqual(st["sections"], {"protocols": "complete", "ciphers": "incomplete",
                                           "server_defaults": "complete"})
 
+    # --- Reviewer iteration 3, F1: a present row without a verdict is not "complete" ---------
+    def test_f1_repro_a_cipher_row_server_error_inconclusive(self):
+        rows = clean_rows()
+        for r in rows:
+            if r["id"] == "cipherlist_LOW":
+                r["severity"], r["finding"] = "WARN", "SERVER_ERROR, test inconclusive"
+        f, st = self.run_fake(rows, rc=1)
+        self.assertEqual((f, st["error"], st["exit_code"]), ([], "inconclusive_section", 1))
+        self.assertNotIn("findings", st)
+        self.assertEqual(st["sections"], {"protocols": "complete", "ciphers": "inconclusive",
+                                          "server_defaults": "complete"})
+
+    def test_f1_repro_b_protocol_row_not_supported_by_local_openssl(self):
+        rows = clean_rows()
+        for r in rows:
+            if r["id"] == "SSLv3":
+                r["severity"], r["finding"] = "WARN", "Cipher SSLv3 not supported by local OpenSSL"
+        f, st = self.run_fake(rows, rc=0)
+        self.assertEqual((f, st["error"]), ([], "inconclusive_section"))
+        self.assertNotIn("findings", st)
+        self.assertEqual(st["sections"]["protocols"], "inconclusive")
+
     def test_full_sections_with_error_exit_is_still_tool_error(self):  # sections present, exit says error
         for rc in (2, 50, 242, 246, 255):
             f, st = self.run_fake(clean_rows(), rc=rc)
@@ -394,7 +416,7 @@ class ScanWiringTest(unittest.TestCase):
 
 CODES = ("not_installed", "disabled", "missing_deps", "timeout", "tool_failed", "no_output", "invalid_output",
          "incomplete_output", "incomplete_section", "tool_error", "connection_error", "tool_fatal", "no_tls",
-         "no_ssh", "dns_lookup_failed")
+         "no_ssh", "dns_lookup_failed", "inconclusive_section")
 ENGLISH_LEAKS = ("no TLS", "no SSH", "not installed", "missing", "incomplete", "timed out", "lookup",
                  "TimeoutExpired", "JSONDecodeError", "OSError", "ValueError", "exit code", "target(s)",
                  "finding(s)", "best effort")

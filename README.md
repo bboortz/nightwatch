@@ -105,7 +105,7 @@ Choices made (Benni can override):
 
 ## Sample report
 
-[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-18 after the Reviewer iteration 2 rework, consent recorded in the config, run time 217 s). It is compared with the last Tier 1 scan (2026-12-14); none of the earlier findings has been closed yet. The run goes through one hardened error path for real: `trx.benni.tech:443` is listed as "not fully checked: no TLS handshake on this port (exit code 1)". Raw JSON stays local in `data/`.
+[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-18 after the Reviewer iteration 3 rework, consent recorded in the config, run time 173 s). It is compared with the last Tier 1 scan (2026-12-14); none of the earlier findings has been closed yet. The run goes through one hardened error path for real: `trx.benni.tech:443` is listed as "not fully checked: no TLS handshake on this port (exit code 1)". Raw JSON stays local in `data/`.
 
 Hand-verification (curl, DNS with `drill`, TCP banner and a raw SSH `KEXINIT` read, `openssl s_client`):
 

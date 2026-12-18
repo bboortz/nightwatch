@@ -81,13 +81,27 @@ def _by_id(rows) -> dict:
     return {str(r.get("id", "")).split(" ")[0]: r for r in rows if isinstance(r, dict)}
 
 
+INCONCLUSIVE_TEXT = ("inconclusive", "server_error", "not supported by local openssl", "local problem")
+
+
+def _inconclusive(row: dict) -> bool:
+    """A present row without a verdict: testssl's WARN rows ("SERVER_ERROR, test inconclusive",
+    "Cipher … not supported by local OpenSSL") say the check could not decide, not "not offered"."""
+    f = str(row.get("finding", "")).lower()
+    return row.get("severity") == "WARN" or any(s in f for s in INCONCLUSIVE_TEXT)
+
+
 def section_states(rows) -> dict[str, str]:
-    """Per requested section: "complete" (every expected id), "incomplete" (some) or "missing" (none)."""
+    """Per requested section: "complete" (every expected id, each with a verdict), "inconclusive"
+    (every id present, but at least one row without a verdict), "incomplete" (some ids) or "missing" (none)."""
     by_id = _by_id(rows) if isinstance(rows, list) else {}
     out = {}
     for name, ids in EXPECTED_IDS.items():
         n = sum(i in by_id for i in ids)
-        out[name] = "complete" if n == len(ids) else ("incomplete" if n else "missing")
+        if n == len(ids):
+            out[name] = "inconclusive" if any(_inconclusive(by_id[i]) for i in ids) else "complete"
+        else:
+            out[name] = "incomplete" if n else "missing"
     return out
 
 
@@ -99,6 +113,8 @@ def parse_testssl(rows: list[dict], host: str, port: int) -> tuple[list[Finding]
       no_tls              the port demonstrably does not speak TLS
       incomplete_output   a requested section (-p, -s, -S) has no rows at all
       incomplete_section  a requested section has some but not all of its EXPECTED_IDS
+      inconclusive_section every id is present, but at least one row carries no verdict (WARN /
+                          "test inconclusive" / "not supported by local OpenSSL")
     A run that stopped partway is never read as "nothing wrong".
     """
     if not isinstance(rows, list):
@@ -117,6 +133,8 @@ def parse_testssl(rows: list[dict], host: str, port: int) -> tuple[list[Finding]
         return [], "incomplete_output"
     if "incomplete" in states.values():
         return [], "incomplete_section"
+    if "inconclusive" in states.values():
+        return [], "inconclusive_section"
     out: list[Finding] = []
 
     old = [(OLD_PROTOCOLS[i]) for i in OLD_PROTOCOLS if i in by_id and _offered(by_id[i])]
@@ -237,7 +255,7 @@ def run_testssl(prober, cfg, host: str, ip: str, port: int) -> tuple[list[Findin
     findings, err = parse_testssl(rows, host, port)
     if err:
         st = {**status, "error": err}
-        if err in ("incomplete_output", "incomplete_section"):
+        if err in ("incomplete_output", "incomplete_section", "inconclusive_section"):
             st["sections"] = section_states(rows)
         return [], st
     return findings, {**status, "findings": len(findings)}
