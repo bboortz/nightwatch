@@ -3,6 +3,7 @@
     python -m nightwatch run example.de            # all five stages
     python -m nightwatch render data/example.de/<ts>.json   # re-render only
     python -m nightwatch delete example.de         # GDPR: delete stored results
+    python -m nightwatch run example.de --sarif out.sarif   # also write SARIF 2.1.0
 
 The allowlist gate runs first; nothing touches the network before it passes.
 """
@@ -12,7 +13,7 @@ import argparse
 import shutil
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__
@@ -37,7 +38,7 @@ def cmd_run(cfg, args) -> int:
     from .scan import scan
 
     t0 = time.monotonic()
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     previous = _previous(cfg, consent.domain)
 
     print(f"[1/5] discover {consent.domain}", file=sys.stderr)
@@ -69,6 +70,8 @@ def cmd_run(cfg, args) -> int:
     print(f"Findings: {out_json}")
     for r in reports:
         print(f"Report:   {r}")
+    if args.sarif:
+        print(f"SARIF:    {_sarif(cfg, run, args)}")
     print(f"Duration: {run['duration_s']} s")
     return 0
 
@@ -76,6 +79,11 @@ def cmd_run(cfg, args) -> int:
 def _render(cfg, run, out) -> list[Path]:
     from .render import write_reports
     return write_reports(cfg, run, out)
+
+
+def _sarif(cfg, run, args) -> Path:
+    from .sarif import default_anchor, write_sarif
+    return write_sarif(run, args.sarif, args.sarif_anchor or default_anchor(cfg.path))
 
 
 def cmd_render(cfg, args) -> int:
@@ -86,6 +94,8 @@ def cmd_render(cfg, args) -> int:
     out = args.out or Path(args.run_file).with_suffix(".html")
     for r in _render(cfg, run, out):
         print(r)
+    if args.sarif:
+        print(_sarif(cfg, run, args))
     return 0
 
 
@@ -99,22 +109,38 @@ def cmd_delete(cfg, args) -> int:
     return 0
 
 
+def _sarif_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--sarif", metavar="FILE", help="also write the findings as SARIF 2.1.0 (GitHub code scanning)")
+    p.add_argument("--sarif-anchor", metavar="PATH",
+                   help="repository file the SARIF alerts point at (default: the config file in use)")
+
+
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="nightwatch", description="Exposure Check (prototype)")
-    ap.add_argument("--config", help="config file (default: $NIGHTWATCH_CONFIG or config/nightwatch.toml)")
+    ap = argparse.ArgumentParser(
+        prog="nightwatch",
+        description="Non-intrusive, allowlist-only exposure check: one domain in, a prioritized EN/DE report out.")
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    ap.add_argument("--config", help="config file (default: $NIGHTWATCH_CONFIG, else ./config/local.toml, "
+                                     "else ./config/nightwatch.toml)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="scan a domain and build the reports")
     r.add_argument("domain")
     r.add_argument("--out", help="report path; a language suffix is added (x.html -> x.en.html, x.de.html)")
     r.add_argument("--no-enrich", action="store_true", help="skip NVD/KEV/EPSS (offline)")
+    _sarif_args(r)
     rr = sub.add_parser("render", help="rebuild the reports from a saved JSON file")
     rr.add_argument("run_file")
     rr.add_argument("--previous", help="earlier JSON file to compare against (closed findings)")
     rr.add_argument("--out")
+    _sarif_args(rr)
     d = sub.add_parser("delete", help="delete stored results for a domain (GDPR)")
     d.add_argument("domain")
     args = ap.parse_args(argv)
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except (FileNotFoundError, ValueError) as e:
+        print(f"CONFIG ERROR: {e}", file=sys.stderr)
+        return 2
     try:
         return {"run": cmd_run, "render": cmd_render, "delete": cmd_delete}[args.cmd](cfg, args)
     except NotAllowed as e:

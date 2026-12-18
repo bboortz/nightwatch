@@ -65,8 +65,25 @@ def normalize_domain(domain: str) -> str:
     return d
 
 
+def config_path(path: str | os.PathLike | None = None) -> Path:
+    """Which config file to load.
+
+    Order: explicit `--config`, `$NIGHTWATCH_CONFIG`, `./config/local.toml`, `./config/nightwatch.toml`,
+    then the file next to a source checkout. An installed package (pip, zipapp, Docker) has no
+    bundled config with consent entries, so the working directory is checked first.
+    """
+    if path or os.environ.get("NIGHTWATCH_CONFIG"):
+        return Path(path or os.environ["NIGHTWATCH_CONFIG"])
+    for cand in (Path("config/local.toml"), Path("config/nightwatch.toml"), DEFAULT_CONFIG):
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(
+        "no config file found: pass --config, set NIGHTWATCH_CONFIG, or create ./config/local.toml "
+        "(template: https://github.com/bboortz/nightwatch/blob/main/config/nightwatch.toml)")
+
+
 def load_config(path: str | os.PathLike | None = None) -> Config:
-    p = Path(path or os.environ.get("NIGHTWATCH_CONFIG") or DEFAULT_CONFIG)
+    p = config_path(path)
     with open(p, "rb") as fh:
         raw = tomllib.load(fh)
 
