@@ -46,7 +46,8 @@ docker run --rm -v "$PWD/config:/app/config:ro" -v "$PWD/out:/app/out" -v "$PWD/
 ## Guardrails (built in, not optional)
 
 - **Allowlist only.** `run` refuses any domain without an `[[allowlist]]` entry naming who consented, when, and a reference (exit code 2). The refusal happens before any network access. Every host is checked against the scope again before the first packet.
-- **Non-intrusive.** TCP connects, banners, TLS handshakes, a few GETs, and a fixed list of 16 exposed-file paths (≤ 34 requests per host). No exploitation, no logins, no brute force, no fuzzing. Rate-limited (default 2 req/s), and the user agent carries a contact address.
+- **Non-intrusive.** TCP connects, banners, TLS handshakes, a few GETs, and a fixed list of 16 exposed-file paths (≤ 34 requests per host). The depth checks add at most two security.txt GETs per host, one CORS GET per HTTPS endpoint and one MTA-STS policy GET per domain; cookies and mixed content are read from pages already fetched. No exploitation, no logins, no brute force, no fuzzing. Rate-limited (default 2 req/s), and the user agent carries a contact address.
+- **Auditable.** `--dry-run` prints every request a run would send and sends nothing. Every real run stores what it sent in `requests_log` (secrets redacted, cookie values hashed) and the report ends with a collapsible "What was sent?" appendix.
 - **Honest confidence.** Every CVE match based on a version banner is labeled `likely`, never `confirmed`.
 - **Failures are visible.** A tool that crashed, timed out or was not installed shows up as "not checked", both in the report and in SARIF.
 - **Data stays local.** Results live in `data/` (git-ignored). `nightwatch delete <domain>` removes them (GDPR).
@@ -57,8 +58,10 @@ docker run --rm -v "$PWD/config:/app/config:ro" -v "$PWD/out:/app/out" -v "$PWD/
 nightwatch run example.de                         # discover -> scan -> enrich -> rank -> render
 nightwatch run example.de --no-enrich             # offline: skip NVD/KEV/EPSS
 nightwatch run example.de --sarif out.sarif       # also write SARIF 2.1.0 for GitHub code scanning
-nightwatch render data/example.de/<ts>.json       # re-render a saved run (also accepts --sarif)
-nightwatch render new.json --previous old.json    # show findings closed since the previous run
+nightwatch run example.de --csv out.csv           # also write one CSV row per finding (incl. standards refs)
+nightwatch run example.de --dry-run               # print every planned request (method, URL, headers); no network
+nightwatch render data/example.de/<ts>.json       # re-render a saved run (also accepts --sarif, --csv)
+nightwatch render new.json --previous old.json    # NEW / CHANGED / UNCHANGED / FIXED badges vs. an older run
 nightwatch delete example.de                      # delete stored results (GDPR)
 ```
 
@@ -67,6 +70,13 @@ nightwatch delete example.de                      # delete stored results (GDPR)
 ### GitHub code scanning
 
 `--sarif` writes SARIF 2.1.0 with `automationDetails.id = nightwatch/v1`, so the upload coexists with CodeQL. Severities map high/medium/low to `error`/`warning`/`note`, and `security-severity` is the CVSS score when there is one (otherwise 9.0/6.0/3.0). GitHub only shows alerts that point at a file in the repository, so every alert is anchored to the config file. Pass `--sarif-anchor scope.yml` to use a different file; the affected host is in the message. A ready-to-copy nightly workflow is in [`examples/github-action/nightwatch.yml`](examples/github-action/nightwatch.yml).
+
+### Checks, standards, trends
+
+- **Checks.** Besides ports, TLS, SSH, headers, exposed files and SPF/DMARC/DKIM, every run checks security.txt, HSTS preload status, CAA, cookie attributes, CORS with credentials, mixed content and MTA-STS/TLS-RPT. Each has a one-page description in [`docs/checks/`](docs/checks/) (what it tests, what not, the exact requests, the findings).
+- **Standards.** Every finding class maps to BSI IT-Grundschutz modules, ISO/IEC 27001:2022 Annex A controls and NIST CSF 2.0 subcategories ([`nightwatch/standards.json`](nightwatch/standards.json), sources and rationale in [`docs/standards-mapping.md`](docs/standards-mapping.md)). The report shows them in a "Standard" column and explains the three standards in an appendix. The mapping has not been reviewed by an auditor yet.
+- **Trends.** `run` compares with the most recent stored run for the domain (`data/<domain>/<UTC timestamp>.json`, newest by name) and marks each finding NEW, CHANGED or UNCHANGED; findings that disappeared are listed as FIXED. The first run of a domain has no badges.
+- **Machine-readable output.** The run JSON follows [`schema/nightwatch-run-v1.json`](schema/nightwatch-run-v1.json).
 
 ## Legal and consent
 
