@@ -15,7 +15,7 @@ A throwaway prototype: **one command turns one allowlisted domain into an HTML r
 
 ## Running from a clean machine
 
-Requirements: Linux or macOS, **Python ≥ 3.11** (nightwatch itself is standard library only), `bash`, `openssl`, `curl`, `unzip`. For testssl.sh also `hexdump`, `ps` and one of `dig`/`host`/`drill` (Debian/Ubuntu: `apt install bsdextrautils procps dnsutils`; most desktops already have them). If one is missing, the report says "testssl.sh: not run … required programs missing (hexdump)" instead of pretending the check passed.
+Requirements: Linux or macOS, **Python ≥ 3.11** (nightwatch itself is standard library only), `bash`, `openssl`, `curl`, `unzip`. For testssl.sh also `hexdump`, `ps` and one of `dig`/`host`/`drill` (Debian/Ubuntu: `apt install bsdextrautils procps dnsutils`; most desktops already have them). If one is missing, the report says "testssl.sh: not fully checked … required programs missing (hexdump)" instead of pretending the check passed.
 
 ```bash
 git clone https://github.com/bboortz/nightwatch && cd nightwatch
@@ -79,8 +79,8 @@ Roadmap and tiers: [`docs/tool-roadmap.md`](docs/tool-roadmap.md). Each module h
 
 | Tool | Runs against | Reports (check ids) |
 | --- | --- | --- |
-| testssl.sh 3.2.5 `-p -s -S` | every open 443/8443 | `tls.old_protocols` (SSLv2/3 high, TLS 1.0/1.1 medium), `tls.weak_ciphers` (NULL/EXPORT/LOW/3DES/obsolete), `tls.cert_quality` (weak key/signature, revoked…). An open port without TLS is reported as "not run", never as clean |
-| ssh-audit 3.9.0 | every open SSH port (once per IP) | `ssh.weak_algorithms` (ssh-audit "critical": kex/host key/MAC/cipher to remove or change), `ssh.outdated` (OpenSSH < 8.0, `likely`; folded into the banner-CVE finding when NVD already flags that port) |
+| testssl.sh 3.2.5 `-p -s -S` | every open 443/8443 | `tls.old_protocols` (SSLv2/3 high, TLS 1.0/1.1 medium), `tls.weak_ciphers` (NULL/EXPORT/LOW/3DES/obsolete), `tls.cert_quality` (weak key/signature, revoked…). An open port without TLS, a non-accepted exit code or a section with missing rows is reported as "not fully checked" (with the exit code and the state of each section), never as clean |
+| ssh-audit 3.9.0 | every open SSH port (once per IP) | `ssh.weak_algorithms` (ssh-audit "critical": kex/host key/MAC/cipher to remove or change), `ssh.outdated` (OpenSSH < 8.0, `likely`; folded into the banner-CVE finding when NVD already flags that port). Exit 1 (upstream `CONNECTION_ERROR`) is "SSH service connection failed", never a clean result |
 | Security headers | `GET /` on every HTTPS endpoint that serves a 2xx page | `web.headers` (missing HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy), `web.headers_weak` (HSTS < 180 days, CSP `unsafe-inline`/`unsafe-eval`/wildcards, invalid XFO, XCTO ≠ nosniff, `unsafe-url` referrer) |
 | DNS hygiene | apex domain + discovered names (DNS over HTTPS only) | `mail.spf_missing/_multiple/_weak/_too_many_lookups`, `mail.dmarc_missing/_none/_partial`, `mail.dkim_not_found` (21 common selectors, `likely`), `dns.dangling_cname` (target NXDOMAIN/no address, `likely`; high for takeover-prone providers) |
 
@@ -88,6 +88,7 @@ Choices made (Benni can override):
 - **HSTS is reported once**, by the header probe, not by testssl.sh too (testssl runs without `-h`). **Certificate validity and expiry** stay with the in-process TLS handshake so they work without testssl.sh; testssl adds key/signature/revocation quality.
 - **The header probe reuses the `GET /` the scanner already sends** instead of a separate HEAD (`curl -I`) request: same headers, one request fewer, and no HEAD-vs-GET differences (some servers answer HEAD with 405).
 - **testssl.sh now runs on every HTTPS host**, not just the apex and `www` (≈40 s each). `max_hosts` still caps the total.
+- **Exit codes:** every external tool has an explicit list of accepted exit codes (testssl.sh 0/1, ssh-audit 0/2/3, subfinder 0); anything else is a tool error, and no findings are drawn from that run. testssl.sh exit 1 ("one ambiguous result") is accepted only if all three sections are complete. Details and upstream sources: "Exit code handling — audit" in `docs/tool-roadmap.md`.
 - testssl.sh and ssh-audit do their own handshakes outside the 2 req/s limiter; each run counts as one gated probe. Both are small: a few dozen handshakes per endpoint for testssl, a handful of connections for ssh-audit.
 
 ## Defaults for open questions (Benni can override)
@@ -104,7 +105,7 @@ Choices made (Benni can override):
 
 ## Sample report
 
-[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-14 with the reworked Tier 1 checks, consent recorded in the config, run time 172 s). It is compared with the 2026-12-13 Tier 1 scan; none of the earlier findings has been closed yet. Raw JSON stays local in `data/`.
+[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-18 after the Reviewer iteration 2 rework, consent recorded in the config, run time 217 s). It is compared with the last Tier 1 scan (2026-12-14); none of the earlier findings has been closed yet. The run goes through one hardened error path for real: `trx.benni.tech:443` is listed as "not fully checked: no TLS handshake on this port (exit code 1)". Raw JSON stays local in `data/`.
 
 Hand-verification (curl, DNS with `drill`, TCP banner and a raw SSH `KEXINIT` read, `openssl s_client`):
 
@@ -119,14 +120,16 @@ Hand-verification (curl, DNS with `drill`, TCP banner and a raw SSH `KEXINIT` re
 | **New (DNS hygiene):** no DKIM key under 21 common selectors (`likely`) | `MBO0001._domainkey` and the others return no record. Only a header of a mail Benni sends can confirm the real selector, so the finding stays "likely" |
 
 Tier 1 checks that came back clean (stated in "What was checked"):
-- **testssl.sh:** `benni.tech:443` (now behind BunnyCDN) and `www.benni.tech:443` offer TLS 1.2/1.3 only, no weak cipher groups, Let's Encrypt ECDSA P-256 / SHA-384. `trx.benni.tech:443` is open but does not speak TLS (`openssl s_client`: no peer certificate), so it is listed as "not run: no TLS handshake on this port" (testssl.sh's own "doesn't seem to be a TLS/SSL enabled server" message; exit code shown).
+- **testssl.sh:** `benni.tech:443` (now behind BunnyCDN) and `www.benni.tech:443` offer TLS 1.2/1.3 only, no weak cipher groups, Let's Encrypt ECDSA P-256 / SHA-384. `trx.benni.tech:443` is open but does not speak TLS (`openssl s_client`: no peer certificate), so it is listed as "not fully checked: no TLS handshake on this port" (testssl.sh's own "doesn't seem to be a TLS/SSL enabled server" message; exit code shown).
 - **Security headers:** `benni.tech` sends all five (HSTS 2 years, CSP `default-src 'none'`, XFO DENY, nosniff, `no-referrer`). `www` only redirects (301), so it is not judged.
+- **subfinder:** completed with exit 0, 23 names (listed as "passive subdomain search: 23 names found").
 - **SPF:** `v=spf1 include:mailbox.org ~all` (2 DNS lookups including the nested `mx`, limit 10). **Dangling CNAMEs:** none.
 
 Bugs found while building Tier 1:
 - **The 2026-12-12 sample listed "testssl.sh 3.2.5" as used, but testssl.sh had never run.** It aborted at start-up ("You need to install hexdump") and the wrapper read the missing output as "no old protocols". Tool failures are now visible in the report, and testssl.sh starts with a clean environment.
-- An open port without TLS made testssl.sh say "not offered" for everything, which first read as clean. It is now "not run".
+- An open port without TLS made testssl.sh say "not offered" for everything, which first read as clean. It is now "not fully checked".
 - Reviewer iteration 1 (2026-12-14): a testssl.sh run that stopped partway, an empty/WARN-only output, and DNS outages could still read as clean or produce false findings. Missing sections are now "incomplete output", "no TLS" needs positive evidence, failed DNS lookups suppress dependent findings, and error reasons are translated codes.
+- Reviewer iteration 2 (2026-12-18): testssl.sh error exits (e.g. 246 = connection lost mid-scan) and sections with only some of their rows still read as clean, ssh-audit exit 1 (connection error) read as "0 findings", and subfinder ignored its exit code entirely. Each wrapper now has an accepted-exit-code policy, and testssl.sh sections are checked against a fixed id list.
 
 Earlier false positives (2026-12-12): NVD CVEs outside the version range, a 502 error page as "served unencrypted", a 301 redirect as "missing security headers".
 

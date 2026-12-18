@@ -21,6 +21,11 @@ from ..model import CONFIRMED, LIKELY, Finding
 from . import ROOT, tool_env
 
 PINNED = "3.9.0"
+# ssh-audit exit codes (ssh_audit/exitcodes.py, 3.9.0): GOOD=0, CONNECTION_ERROR=1, WARNING=2,
+# FAILURE=3, UNKNOWN_ERROR=-1 (seen as 255). 0/2/3 are completed audits whose verdict is in the
+# JSON; 1 means the audit did not get through -> "connection_error"; anything else -> "tool_error".
+ACCEPTED_EXIT = (0, 2, 3)
+CONNECTION_ERROR = 1
 ARGS = ("-j", "--skip-rate-test", "-t", "8")
 OUTDATED_BELOW = (8, 0)   # OpenSSH < 8.0 (released 2019-04) is treated as outdated
 ALG_LABEL = {"kex": "Schlüsseltausch (kex)", "key": "Host-Schlüssel", "mac": "MAC", "enc": "Verschlüsselung"}
@@ -123,14 +128,17 @@ def run_ssh_audit(prober, host: str, ip: str, port: int) -> tuple[list[Finding],
     if cmd[0] == sys.executable:
         env["PYTHONPATH"] = str(ROOT / ".tools" / "ssh-audit")
     try:
-        # exit codes 0-3 = good/warn/fail findings; the JSON is on stdout either way
         p = subprocess.run([*cmd, *ARGS, "-p", str(port), ip], capture_output=True, text=True, timeout=90, env=env)
     except subprocess.TimeoutExpired:
         return [], {**status, "error": "timeout"}
     except OSError:
         return [], {**status, "error": "tool_failed"}
-    if p.returncode not in (0, 1, 2, 3):
-        status["exit_code"] = p.returncode
+    # see ACCEPTED_EXIT: 0/2/3 = audit completed (good/warning/failure in the JSON). Anything else is
+    # not a result, even if stdout holds a banner – the algorithm lists may never have been read.
+    if p.returncode == CONNECTION_ERROR:
+        return [], {**status, "error": "connection_error", "exit_code": p.returncode}
+    if p.returncode not in ACCEPTED_EXIT:
+        return [], {**status, "error": "tool_error", "exit_code": p.returncode}
     if not p.stdout.strip():
         return [], {**status, "error": "no_output"}
     try:

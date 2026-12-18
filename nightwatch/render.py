@@ -52,17 +52,22 @@ L = {
         "skipped": ("Nicht geprüft, weil sie auf private/interne Adressen zeigen: {names}. "
                     "Die Namen sind trotzdem öffentlich sichtbar (DNS/Zertifikatslogs) und verraten interne Strukturen."),
         "tools": "Werkzeugversionen", "sources": "Datenquellen", "as_of": "Stand",
-        "cov": {"testssl.sh": "TLS-Tiefenprüfung (testssl.sh)", "ssh-audit": "SSH-Konfiguration (ssh-audit)",
+        "cov": {"subfinder": "Passive Subdomain-Suche (subfinder)", "testssl.sh": "TLS-Tiefenprüfung (testssl.sh)", "ssh-audit": "SSH-Konfiguration (ssh-audit)",
                 "headers": "Sicherheits-Header", "dns": "DNS-Hygiene (SPF/DMARC/DKIM/CNAME)"},
         "cov_ok": "{n} {nt} geprüft, {f} {ft}", "cov_none": "kein passendes Ziel gefunden",
         "cov_nt": ("Ziel", "Ziele"), "cov_ft": ("Fund", "Funde"),
-        "cov_err": "nicht durchgeführt bei {t}: {e}", "cov_skip": "{n} übersprungen (keine Seite mit Inhalt)",
-        "cov_dkim": "DKIM-Selektoren gefunden: {s}", "cov_exit": "Exit-Code {c}",
+        "cov_err": "nicht vollständig geprüft bei {t}: {e}", "cov_skip": "{n} übersprungen (keine Seite mit Inhalt)",
+        "cov_dkim": "DKIM-Selektoren gefunden: {s}", "cov_exit": "Exit-Code {c}", "cov_names": "{n} Namen gefunden",
+        "sect": {"protocols": "Protokolle", "ciphers": "Cipher-Gruppen", "server_defaults": "Zertifikat/Server-Standards"},
+        "sect_state": {"complete": "vollständig", "incomplete": "unvollständig", "missing": "nicht geprüft"},
         "err": {"not_installed": "Werkzeug nicht installiert", "disabled": "in der Konfiguration abgeschaltet",
                 "missing_deps": "benötigte Programme fehlen", "timeout": "Zeitüberschreitung",
                 "tool_failed": "Werkzeug ließ sich nicht starten", "no_output": "keine Ausgabe",
                 "invalid_output": "Ausgabe nicht lesbar",
                 "incomplete_output": "Ausgabe unvollständig (Prüfung vorzeitig abgebrochen)",
+                "incomplete_section": "Prüfabschnitt nur teilweise ausgegeben",
+                "tool_error": "Werkzeug meldete einen Fehler, Ergebnis verworfen",
+                "connection_error": "Verbindung zum SSH-Dienst fehlgeschlagen",
                 "tool_fatal": "Werkzeug hat die Prüfung mit einem Fehler abgebrochen",
                 "no_tls": "kein TLS-Handshake auf diesem Port", "no_ssh": "kein SSH-Handshake auf diesem Port",
                 "dns_lookup_failed": "DNS-Abfragen fehlgeschlagen, davon abhängige Prüfungen ausgelassen"},
@@ -102,17 +107,22 @@ L = {
         "skipped": ("Not checked because they point to private/internal addresses: {names}. "
                     "The names are still publicly visible (DNS/certificate logs) and reveal internal structure."),
         "tools": "Tool versions", "sources": "Data sources", "as_of": "as of",
-        "cov": {"testssl.sh": "TLS deep check (testssl.sh)", "ssh-audit": "SSH configuration (ssh-audit)",
+        "cov": {"subfinder": "Passive subdomain search (subfinder)", "testssl.sh": "TLS deep check (testssl.sh)", "ssh-audit": "SSH configuration (ssh-audit)",
                 "headers": "Security headers", "dns": "DNS hygiene (SPF/DMARC/DKIM/CNAME)"},
         "cov_ok": "{n} {nt} checked, {f} {ft}", "cov_none": "no matching target found",
         "cov_nt": ("target", "targets"), "cov_ft": ("finding", "findings"),
-        "cov_err": "not run on {t}: {e}", "cov_skip": "{n} skipped (no page with content)",
-        "cov_dkim": "DKIM selectors found: {s}", "cov_exit": "exit code {c}",
+        "cov_err": "not fully checked on {t}: {e}", "cov_skip": "{n} skipped (no page with content)",
+        "cov_dkim": "DKIM selectors found: {s}", "cov_exit": "exit code {c}", "cov_names": "{n} names found",
+        "sect": {"protocols": "protocols", "ciphers": "cipher groups", "server_defaults": "certificate/server defaults"},
+        "sect_state": {"complete": "complete", "incomplete": "incomplete", "missing": "not checked"},
         "err": {"not_installed": "tool not installed", "disabled": "turned off in the configuration",
                 "missing_deps": "required programs missing", "timeout": "timed out",
                 "tool_failed": "tool could not be started", "no_output": "no output",
                 "invalid_output": "output not readable",
                 "incomplete_output": "incomplete output (check stopped partway)",
+                "incomplete_section": "check section only partly reported",
+                "tool_error": "tool reported an error, result discarded",
+                "connection_error": "SSH service connection failed",
                 "tool_fatal": "tool stopped the check with an error",
                 "no_tls": "no TLS handshake on this port", "no_ssh": "no SSH handshake on this port",
                 "dns_lookup_failed": "DNS lookups failed, dependent checks left out"},
@@ -222,6 +232,10 @@ def _err_text(r: dict, t: dict) -> str:
     extra = [r["detail"]] if r.get("detail") else []
     if r.get("exit_code"):
         extra.append(t["cov_exit"].format(c=r["exit_code"]))
+    # testssl.sh: say which sections were complete, partial or not reached – "section skipped by
+    # tool exit" must not read like "section complete, 0 findings"
+    for k, v in (r.get("sections") or {}).items():
+        extra.append(f"{t['sect'].get(k, k)}: {t['sect_state'].get(v, v)}")
     return f"{e} ({', '.join(extra)})" if extra else e
 
 
@@ -240,11 +254,13 @@ def _coverage(cov: dict, t: dict) -> list[str]:
         errs = [r for r in rows if "error" in r]
         skipped = [r for r in rows if "skipped" in r]
         nf = sum(r["findings"] for r in done)
+        # discovery tools (subfinder) report names, not findings: state the name count instead
         parts = [t["cov_ok"].format(n=len(done), nt=_plural(len(done), t["cov_nt"]), f=nf,
-                                    ft=_plural(nf, t["cov_ft"]))] if done else []
+                                    ft=_plural(nf, t["cov_ft"]))] if done and not all("names" in r for r in done) else []
         if skipped:
             parts.append(t["cov_skip"].format(n=len(skipped)))
         parts += [t["cov_err"].format(t=r["target"], e=_err_text(r, t)) for r in errs]
+        parts += [t["cov_names"].format(n=r["names"]) for r in done if "names" in r]
         sel = [s for r in done for s in r.get("dkim_selectors", [])]
         if sel:
             parts.append(t["cov_dkim"].format(s=", ".join(sel)))

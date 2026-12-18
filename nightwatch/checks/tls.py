@@ -42,8 +42,21 @@ CERT_OWNED_ELSEWHERE = {"cert_chain_of_trust", "cert_trust", "cert_trust_wildcar
 BAD = {"MEDIUM": "medium", "HIGH": "high", "CRITICAL": "high"}
 SEV_ORDER = {"low": 1, "medium": 2, "high": 3}
 PROTOCOLS = ("SSLv2", "SSLv3", "TLS1", "TLS1_1", "TLS1_2", "TLS1_3")
-# one predicate per requested section: -p protocols, -s cipher categories, -S certificate
-SECTIONS = (lambda i: i in PROTOCOLS, lambda i: i.startswith("cipherlist_"), lambda i: i.startswith("cert_"))
+# Expected id set per requested section (testssl.sh 3.2.5 JSON). testssl emits every one of these
+# for a TLS endpoint, whatever the verdict; a section only counts as "complete" if all are present.
+# Ids with a " <cert#n>" / " <#n>" suffix (multiple certificates) are matched on the part before the space.
+EXPECTED_IDS = {
+    "protocols": PROTOCOLS,                                                       # -p
+    "ciphers": (*WEAK_CIPHERS, "cipherlist_STRONG_NOFS", "cipherlist_STRONG_FS"),  # -s
+    "server_defaults": ("cert_signatureAlgorithm", "cert_keySize", "cert_commonName",  # -S
+                        "cert_subjectAltName", "cert_chain_of_trust", "cert_expirationStatus",
+                        "cert_notAfter", "OCSP_stapling", "certificate_transparency"),
+}
+# testssl.sh exit status (doc/testssl.1.md "EXIT STATUS"): 0 = no errors/ambiguous results,
+# 1 = exactly one ambiguous result or error, 1+n = n more, 242-255 = testssl's own errors
+# (ERR_CONNECT=246, ERR_CLUELESS=245, ...). 0 is clean; 1 is accepted only if every section
+# is complete (the one ambiguity did not cost a section); anything else is "tool_error".
+ACCEPTED_EXIT = (0, 1)
 
 
 def testssl_bin() -> str | None:
@@ -64,29 +77,46 @@ def _not_offered(row: dict) -> bool:
     return str(row.get("finding", "")).lower().startswith("not offered")
 
 
+def _by_id(rows) -> dict:
+    return {str(r.get("id", "")).split(" ")[0]: r for r in rows if isinstance(r, dict)}
+
+
+def section_states(rows) -> dict[str, str]:
+    """Per requested section: "complete" (every expected id), "incomplete" (some) or "missing" (none)."""
+    by_id = _by_id(rows) if isinstance(rows, list) else {}
+    out = {}
+    for name, ids in EXPECTED_IDS.items():
+        n = sum(i in by_id for i in ids)
+        out[name] = "complete" if n == len(ids) else ("incomplete" if n else "missing")
+    return out
+
+
 def parse_testssl(rows: list[dict], host: str, port: int) -> tuple[list[Finding], str | None]:
     """testssl.sh JSON rows -> findings. Returns (findings, error code or None).
 
     Error codes (rendered per language in render.L[..]["err"]):
-      tool_fatal         testssl.sh reported a FATAL row (raw text is not put into the report)
-      no_tls             the port demonstrably does not speak TLS
-      incomplete_output  a requested section (-p, -s, -S) has no rows – a run that stopped
-                         partway is never read as "nothing wrong"
+      tool_fatal          testssl.sh reported a FATAL row (raw text is not put into the report)
+      no_tls              the port demonstrably does not speak TLS
+      incomplete_output   a requested section (-p, -s, -S) has no rows at all
+      incomplete_section  a requested section has some but not all of its EXPECTED_IDS
+    A run that stopped partway is never read as "nothing wrong".
     """
     if not isinstance(rows, list):
         return [], "incomplete_output"
-    if any(r.get("severity") == "FATAL" for r in rows):
+    if any(isinstance(r, dict) and r.get("severity") == "FATAL" for r in rows):
         return [], "tool_fatal"
     asset = f"{host}:{port}"
-    by_id = {str(r.get("id", "")).split(" ")[0]: r for r in rows}
+    by_id = _by_id(rows)
     # "No TLS" is a statement about the client's server, so it needs positive evidence:
     # testssl's own optimal_proto message, or all six protocol rows present and "not offered".
     no_tls_msg = "doesn't seem to be a tls/ssl enabled server" in str(by_id.get("optimal_proto", {}).get("finding", "")).lower()
     if no_tls_msg or (all(p in by_id for p in PROTOCOLS) and all(_not_offered(by_id[p]) for p in PROTOCOLS)):
         return [], "no_tls"
-    for section in SECTIONS:
-        if not any(section(i) for i in by_id):
-            return [], "incomplete_output"
+    states = section_states(rows)
+    if "missing" in states.values():
+        return [], "incomplete_output"
+    if "incomplete" in states.values():
+        return [], "incomplete_section"
     out: list[Finding] = []
 
     old = [(OLD_PROTOCOLS[i]) for i in OLD_PROTOCOLS if i in by_id and _offered(by_id[i])]
@@ -165,7 +195,9 @@ def run_testssl(prober, cfg, host: str, ip: str, port: int) -> tuple[list[Findin
     """Gate, then run testssl.sh against one endpoint. Returns (findings, status).
 
     status["error"] is a stable code (see parse_testssl and render.L[..]["err"]); free text
-    such as missing binary names goes into status["detail"], the exit code into "exit_code".
+    such as missing binary names goes into status["detail"], the exit code into "exit_code",
+    and – whenever the run is not a clean pass – the per-section state into "sections".
+    Exit codes outside ACCEPTED_EXIT -> "tool_error": no findings are drawn from that run.
     """
     status = {"target": f"{host}:{port}", "tool": "testssl.sh"}
     if not cfg.scanner.get("use_testssl", True):
@@ -192,15 +224,22 @@ def run_testssl(prober, cfg, host: str, ip: str, port: int) -> tuple[list[Findin
         rc = p.returncode
         if rc:
             status["exit_code"] = rc
-        if not jf.exists():
-            return [], {**status, "error": "no_output"}
         try:
-            rows = json.loads(jf.read_text())
+            rows = json.loads(jf.read_text()) if jf.exists() else None
         except (OSError, ValueError):
-            return [], {**status, "error": "invalid_output"}
+            rows = False
+    if rc not in ACCEPTED_EXIT:
+        return [], {**status, "error": "tool_error", "sections": section_states(rows)}
+    if rows is None:
+        return [], {**status, "error": "no_output"}
+    if rows is False:
+        return [], {**status, "error": "invalid_output"}
     findings, err = parse_testssl(rows, host, port)
     if err:
-        return [], {**status, "error": err}
+        st = {**status, "error": err}
+        if err in ("incomplete_output", "incomplete_section"):
+            st["sections"] = section_states(rows)
+        return [], st
     return findings, {**status, "findings": len(findings)}
 
 

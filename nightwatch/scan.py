@@ -286,6 +286,9 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
     seen_ip: dict[str, list[dict]] = {}
     skipped: list[dict] = []
     coverage: dict[str, list[dict]] = {"testssl.sh": [], "ssh-audit": [], "headers": [], "dns": []}
+    sf = (disc.get("sources") or {}).get("subfinder_status")
+    if sf:
+        coverage["subfinder"] = [sf]
     for h in disc["hosts"]:
         host = h["host"]
         ips = [x for x in (h.get("a") or []) + (h.get("aaaa") or []) if ip_probe_allowed(consent, x)]

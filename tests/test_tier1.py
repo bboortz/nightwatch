@@ -336,7 +336,7 @@ class IntegrationTest(unittest.TestCase):
         run["coverage"] = {"testssl.sh": [{"target": "example.de:443", "error": "missing_deps", "detail": "hexdump"}],
                            "ssh-audit": [], "headers": [{"target": "example.de:443", "findings": 0}]}
         en = render(self.cfg, run, "en")
-        self.assertIn("not run on example.de:443: required programs missing (hexdump)", en)
+        self.assertIn("not fully checked on example.de:443: required programs missing (hexdump)", en)
         self.assertIn("SSH configuration (ssh-audit): no matching target found", en)
         self.assertIn("1 target checked, 0 findings", en)
 
