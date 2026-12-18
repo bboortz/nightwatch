@@ -22,7 +22,7 @@ import sys
 import time
 import traceback
 import urllib.error
-from typing import Callable
+from collections.abc import Callable
 
 from .net import fetch_public
 
@@ -84,7 +84,7 @@ def query(domain: str, ua: str, timeout: float = 45, retries: int = 1, backoff: 
                 sleep(backoff)
                 continue
             return set(), {**status, **err}
-        except (TimeoutError, socket.timeout):
+        except TimeoutError:
             return set(), {**status, "error": "timeout", "timeout_s": timeout}
         except urllib.error.URLError as e:
             if isinstance(e.reason, (TimeoutError, socket.timeout)):

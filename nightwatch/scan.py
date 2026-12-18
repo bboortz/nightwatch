@@ -11,17 +11,19 @@ from __future__ import annotations
 
 import re
 import ssl
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-from .config import Config, Consent, ip_probe_allowed
-from .model import CONFIRMED, LIKELY, Finding
-from .net import Prober
 from .checks.dns_hygiene import DohResolver, check_dns, mail_findings
-from .checks.exposed_paths import DEFAULT_MAX_REQUESTS as EXPOSED_MAX, probe_exposed_paths
+from .checks.exposed_paths import DEFAULT_MAX_REQUESTS as EXPOSED_MAX
+from .checks.exposed_paths import probe_exposed_paths
 from .checks.headers import header_findings
-from .checks.ssh import PINNED as SSH_AUDIT_PINNED, run_ssh_audit
+from .checks.ssh import PINNED as SSH_AUDIT_PINNED
+from .checks.ssh import run_ssh_audit
 from .checks.tls import run_testssl, testssl_version
+from .config import Config, Consent, ip_probe_allowed
+from .model import CONFIRMED, Finding
+from .net import Prober
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -61,7 +63,7 @@ ADMIN_PATHS = ("/wp-login.php", "/administrator/", "/phpmyadmin/", "/admin/")
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def _remote_finding(host, port, label, owner, banner, product):
@@ -221,8 +223,8 @@ def scan_tls(p: Prober, host: str, ip: str, port: int) -> tuple[list[Finding], d
                 verify=f"`openssl s_client -connect {asset} -servername {host} </dev/null` shows `Verify return code: 0 (ok)`.")}))
     cert = t.get("cert") or {}
     if cert.get("notAfter"):
-        exp = datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), timezone.utc)
-        days = (exp - datetime.now(timezone.utc)).days
+        exp = datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), UTC)
+        days = (exp - datetime.now(UTC)).days
         t["days_left"] = days
         if days < 21:
             out.append(Finding(
