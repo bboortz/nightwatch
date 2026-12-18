@@ -4,6 +4,8 @@
     python -m nightwatch render data/example.de/<ts>.json   # re-render only
     python -m nightwatch delete example.de         # GDPR: delete stored results
     python -m nightwatch run example.de --sarif out.sarif   # also write SARIF 2.1.0
+    python -m nightwatch run example.de --csv out.csv       # also write one CSV row per finding
+    python -m nightwatch run example.de --dry-run           # print every request it would send, send nothing
 
 The allowlist gate runs first; nothing touches the network before it passes.
 """
@@ -26,12 +28,18 @@ def _runs_dir(cfg, domain: str) -> Path:
 
 
 def _previous(cfg, domain: str) -> dict | None:
+    """Most recent stored run. File names are UTC timestamps (`2026-12-18T153400Z.json`), so the
+    lexicographic order is the chronological one; temp files (`*.json.tmp`) never match the glob."""
     runs = sorted(_runs_dir(cfg, domain).glob("*.json"))
     return load_run(runs[-1]) if runs else None
 
 
 def cmd_run(cfg, args) -> int:
     consent = require_allowed(cfg, args.domain)  # hard precondition
+    if args.dry_run:
+        from .dryrun import print_plan
+        print_plan(cfg, consent)
+        return 0
     from .discover import discover
     from .enrich import enrich
     from .rank import rank
@@ -55,6 +63,7 @@ def cmd_run(cfg, args) -> int:
         "not_scanned": disc.get("not_scanned", []),
         "tools": {**sc["tools"], "subfinder": disc["sources"].get("subfinder_version")},
         "inventory": {"hosts": len(disc["hosts"]), "services": len(sc["services"])},
+        "requests_log": sc.get("requests_log", []),
     }
     print("[3/5] enrich", file=sys.stderr)
     if not args.no_enrich:
@@ -72,6 +81,8 @@ def cmd_run(cfg, args) -> int:
         print(f"Report:   {r}")
     if args.sarif:
         print(f"SARIF:    {_sarif(cfg, run, args)}")
+    if args.csv:
+        print(f"CSV:      {_csv(run, args.csv)}")
     print(f"Duration: {run['duration_s']} s")
     return 0
 
@@ -86,6 +97,11 @@ def _sarif(cfg, run, args) -> Path:
     return write_sarif(run, args.sarif, args.sarif_anchor or default_anchor(cfg.path))
 
 
+def _csv(run, path) -> Path:
+    from .csvout import write_csv
+    return write_csv(run, path)
+
+
 def cmd_render(cfg, args) -> int:
     run = load_run(args.run_file)
     if args.previous:
@@ -96,6 +112,8 @@ def cmd_render(cfg, args) -> int:
         print(r)
     if args.sarif:
         print(_sarif(cfg, run, args))
+    if args.csv:
+        print(_csv(run, args.csv))
     return 0
 
 
@@ -113,6 +131,7 @@ def _sarif_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--sarif", metavar="FILE", help="also write the findings as SARIF 2.1.0 (GitHub code scanning)")
     p.add_argument("--sarif-anchor", metavar="PATH",
                    help="repository file the SARIF alerts point at (default: the config file in use)")
+    p.add_argument("--csv", metavar="FILE", help="also write one CSV row per finding")
 
 
 def main(argv=None) -> int:
@@ -127,6 +146,8 @@ def main(argv=None) -> int:
     r.add_argument("domain")
     r.add_argument("--out", help="report path; a language suffix is added (x.html -> x.en.html, x.de.html)")
     r.add_argument("--no-enrich", action="store_true", help="skip NVD/KEV/EPSS (offline)")
+    r.add_argument("--dry-run", action="store_true",
+                   help="print every request the run would send (method, URL, headers) and exit; no network traffic")
     _sarif_args(r)
     rr = sub.add_parser("render", help="rebuild the reports from a saved JSON file")
     rr.add_argument("run_file")

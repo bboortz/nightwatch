@@ -45,7 +45,10 @@ def redact_url(url: str) -> str:
         netloc = u.netloc
     if not u.query:
         return urlunsplit((u.scheme, netloc, u.path, "", u.fragment))
-    q = [(k, REDACTED if SECRET_PARAMS.match(k) else v) for k, v in parse_qsl(u.query, keep_blank_values=True)]
+    pairs = parse_qsl(u.query, keep_blank_values=True)
+    if not any(SECRET_PARAMS.match(k) for k, _ in pairs):  # leave the query byte-identical
+        return urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment))
+    q = [(k, REDACTED if SECRET_PARAMS.match(k) else v) for k, v in pairs]
     return urlunsplit((u.scheme, netloc, u.path, urlencode(q, safe="[]"), u.fragment))
 
 
