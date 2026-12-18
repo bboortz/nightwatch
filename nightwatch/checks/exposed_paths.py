@@ -5,7 +5,7 @@ web server (repository metadata, .env, database dumps, config backups, status
 pages). No fuzzing, no directory brute force, nothing outside this list.
 
 Request budget per web endpoint (host:port):
-  * 2 HEADs to random, surely-missing paths (baselines: how does this server
+  * 2 GETs (≤ 2 KiB) to random, surely-missing paths (baselines: how does this server
     answer for things that do not exist – one plain, one dot-prefixed, because
     many servers deny every dot-path),
   * per listed path: 1 HEAD; only if that answers 200 (or HEAD is not
@@ -18,7 +18,10 @@ Response bodies are inspected in memory and never stored.
 Classification:
   200 + text/html for a file path (not a directory
         listing or status page)                     -> not found (catch-all / soft-404 page)
+  200 + body byte-identical to the baseline body     -> not found (catch-all page)
   200 + content matches the path's signature        -> finding, confirmed
+        (listings: "Index of /<dir>" title, or ≥ 2
+         exact, quoted hrefs to entries of that dir)
   200 + content type matches the path's kind
         (not HTML, not what the server sends for
         missing paths)                              -> finding, likely
@@ -32,6 +35,7 @@ Classification:
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 from dataclasses import dataclass
@@ -55,10 +59,35 @@ class PathSpec:
 
 _SQL = re.compile(rb"(?i)(--\s*(mysql|mariadb|postgresql)[^\n]*dump|create\s+table|insert\s+into|drop\s+table)")
 _WPC = re.compile(rb"DB_(NAME|USER|PASSWORD|HOST)|<\?php")
-_LIST = r"(?i)<title>\s*index of\s*/(?:[^<]*/)?{d}"
+# Directory-listing signatures (.git/, .svn/, .hg/, /admin/). A catch-all site answers every
+# path with the same ordinary page, so loose matches are not enough (Reviewer iter-2 N1):
+#  * the listing title must name exactly this directory: "<title>Index of /[sub/].git[/]</title>"
+#    (case-insensitive, closing tag required – "/.git-tutorial" or "/.gitignore-docs" do not match), or
+#  * the page links at least two *different* entries of the directory by exact, quoted href
+#    (closing quote required; "store" or "storefront/" alone, one shared name, or a prefix never match).
+_TITLE = r"(?i)<title>\s*index of\s+/(?:[^<]*/)?{d}/?\s*</title>"
+
+
+def _listing(d: str, members: tuple[str, ...]) -> re.Pattern:
+    """Title pattern; member hrefs are counted separately (see listing_members)."""
+    return re.compile(_TITLE.format(d=d).encode())
+
+
+def _hrefs(members: tuple[str, ...]) -> re.Pattern:
+    alt = "|".join(re.escape(m) for m in members)
+    return re.compile(rf"""(?i:href)\s*=\s*(["'])({alt})\1""".encode())
+
+
+# entries that every such directory has, and that are unusual as ordinary link targets
+_MEMBERS = {
+    "/.git/": ("HEAD", "objects/", "refs/", "packed-refs", "ORIG_HEAD", "FETCH_HEAD", "logs/"),
+    "/.svn/": ("entries", "wc.db", "pristine/", "format", "wc.db-journal"),
+    "/.hg/": ("hgrc", "requires", "store/", "00changelog.i", "dirstate", "branch", "undo.desc"),
+}
+LISTING_MIN_MEMBERS = 2
 
 PATHS: tuple[PathSpec, ...] = (
-    PathSpec("/.git/", "high", re.compile((_LIST.format(d=r"\.git") + r"|href=\"?HEAD\"?").encode()),
+    PathSpec("/.git/", "high", _listing(r"\.git", _MEMBERS["/.git/"]),
              ("text/html",), "Git-Verzeichnis (Verzeichnisliste)", "Git directory (directory listing)"),
     # inherited from the pre-Tier-2 .git check: the most reliable sign of an exposed repository
     PathSpec("/.git/HEAD", "high", re.compile(rb"\Aref: refs/|\A[0-9a-f]{40}\s*\Z"),
@@ -79,12 +108,12 @@ PATHS: tuple[PathSpec, ...] = (
              "WordPress-Konfigurationskopie (wp-config.php~)", "WordPress configuration copy (wp-config.php~)"),
     # /admin/: a login page there is the separate web.admin_login check; this one only
     # flags an open directory listing.
-    PathSpec("/admin/", "medium", re.compile(_LIST.format(d="admin").encode()), (),
+    PathSpec("/admin/", "medium", _listing("admin", ()), (),
              "Verzeichnisliste des Admin-Bereichs (/admin/)", "Admin area directory listing (/admin/)",
              "Webhoster / Webagentur", "Web host / web agency"),
-    PathSpec("/.svn/", "high", re.compile((_LIST.format(d=r"\.svn") + r"|href=\"?(entries|wc\.db)\"?").encode()),
+    PathSpec("/.svn/", "high", _listing(r"\.svn", _MEMBERS["/.svn/"]),
              ("text/html",), "Subversion-Verzeichnis (.svn)", "Subversion directory (.svn)"),
-    PathSpec("/.hg/", "high", re.compile((_LIST.format(d=r"\.hg") + r"|href=\"?(hgrc|requires|store/?)\"?").encode()),
+    PathSpec("/.hg/", "high", _listing(r"\.hg", _MEMBERS["/.hg/"]),
              ("text/html",), "Mercurial-Verzeichnis (.hg)", "Mercurial directory (.hg)"),
     # Signatures for the two status pages are anchored to the generated page structure
     # (title / first heading / line start), not to words a blog post could contain.
@@ -100,6 +129,8 @@ PATHS: tuple[PathSpec, ...] = (
              ("text/plain", OCTET, "text/xml", "application/xml"),
              "IIS-Konfigurationskopie (web.config.bak)", "IIS configuration copy (web.config.bak)"),
 )
+
+_MEMBER_RE = {path: _hrefs(m) for path, m in _MEMBERS.items()}
 
 DEFAULT_MAX_REQUESTS = 2 + 2 * len(PATHS)  # two baselines + HEAD and GET per path = 34; hard ceiling
 GET_BYTES = 2048
@@ -137,6 +168,22 @@ def html_allowed(spec: PathSpec) -> bool:
     return not spec.kinds or "text/html" in spec.kinds
 
 
+def signature_match(spec: PathSpec, body: bytes) -> bool:
+    if spec.signature.search(body):
+        return True
+    rx = _MEMBER_RE.get(spec.path)
+    return rx is not None and len({m.group(2) for m in rx.finditer(body)}) >= LISTING_MIN_MEMBERS
+
+
+def same_body(a: dict | None, b: dict | None) -> bool:
+    """Byte-identical 200 bodies (first GET_BYTES): the server sends the same page for this path as for a
+    surely-missing one, so whatever that page contains says nothing about this path."""
+    if a is None or b is None or a.get("status") != 200 or b.get("status") != 200:
+        return False
+    ba, bb = a.get("body") or b"", b.get("body") or b""
+    return bool(ba) and hashlib.sha256(ba).digest() == hashlib.sha256(bb).digest()
+
+
 def unanswered(r: dict | None) -> bool:
     """No usable answer: no response at all, rate-limited (429) or a server error (5xx)."""
     return r is None or r["status"] == 429 or r["status"] >= 500
@@ -145,8 +192,9 @@ def unanswered(r: dict | None) -> bool:
 def classify(spec: PathSpec, head: dict | None, get: dict | None, baseline: dict | None) -> tuple[str, str | None]:
     """-> (outcome, confidence). outcome: "exposed" | "protected" | "absent". Pure; unit-tested.
 
-    `baseline` is the server's answer for a surely-missing path of the same kind
-    (a dotfile baseline for dot-paths). Without a usable baseline a 401/403 proves nothing.
+    `baseline` is the server's answer (GET, first 2 KiB) for a surely-missing path of the same
+    kind (a dotfile baseline for dot-paths). Without a usable baseline a 401/403 proves nothing;
+    a 200 body identical to the baseline body is a catch-all page and never a finding.
     """
     r = get if get is not None else head
     if r is None:
@@ -161,7 +209,9 @@ def classify(spec: PathSpec, head: dict | None, get: dict | None, baseline: dict
     body = get.get("body") or b""
     if _ctype(get["headers"]) == "text/html" and not html_allowed(spec):
         return "absent", None  # catch-all / soft-404 page, whatever words it contains
-    if body and spec.signature.search(body):
+    if same_body(get, baseline):
+        return "absent", None  # catch-all: same page as for a path that surely does not exist
+    if body and signature_match(spec, body):
         return "exposed", CONFIRMED
     ct = _ctype(get["headers"])
     base_ct = _ctype(baseline["headers"]) if baseline is not None and baseline["status"] == 200 else None
@@ -260,10 +310,12 @@ def probe_exposed_paths(p, host: str, scheme: str, port: int,
         return p.http_head(url) if kind == "HEAD" else p.http_get(url, max_bytes=GET_BYTES)
 
     token = secrets.token_hex(6)
-    baseline = req("HEAD", f"{base}/nightwatch-{token}-404")
+    # baselines are GETs (≤ 2 KiB) so a catch-all body can be compared byte for byte (N1);
+    # same request count as the former HEADs
+    baseline = req("GET", f"{base}/nightwatch-{token}-404")
     # many servers/WAFs deny every dot-path (nginx `location ~ /\.`); a dot-path 403 only
     # means something if a surely-missing dot-path does not get it too
-    dot_baseline = req("HEAD", f"{base}/.nightwatch-{token}") if sent < max_requests else None
+    dot_baseline = req("GET", f"{base}/.nightwatch-{token}") if sent < max_requests else None
     findings: list[Finding] = []
     protected: list[tuple[str, int]] = []
     answered = baseline is not None or dot_baseline is not None

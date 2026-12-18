@@ -145,24 +145,58 @@ _DOH = "https://cloudflare-dns.com/dns-query"
 _TYPES = {"A": 1, "AAAA": 28, "CNAME": 5, "MX": 15, "TXT": 16, "CAA": 257}
 
 
-def _doh(name: str, rtype: str, ua: str) -> dict | None:
+def _doh(name: str, rtype: str, ua: str) -> dict:
+    """One DoH query -> the resolver's JSON reply, or {"error": <code>} if no usable reply came back.
+
+    Codes: unreachable (connection/HTTP failure), invalid_response_truncated (the HTTP exchange broke
+    off, e.g. IncompleteRead while json.load reads the body – Reviewer iter-2 N4),
+    invalid_response_not_json. Never raises for network or protocol trouble.
+    """
     q = urllib.parse.urlencode({"name": name, "type": rtype})
     req = urllib.request.Request(f"{_DOH}?{q}", headers={"Accept": "application/dns-json", "User-Agent": ua})
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
-            return json.load(r)
-    except (urllib.error.URLError, OSError, ValueError):
-        return None
+            data = json.load(r)
+    except http.client.HTTPException:  # IncompleteRead, RemoteDisconnected, BadStatusLine, …
+        return {"error": "invalid_response_truncated"}
+    except (urllib.error.URLError, OSError):
+        return {"error": "unreachable"}
+    except ValueError:  # JSONDecodeError, UnicodeDecodeError
+        return {"error": "invalid_response_not_json"}
+    return data if isinstance(data, dict) else {"error": "invalid_response_not_json"}
 
 
 class DnsLookupError(Exception):
     """The DNS lookup itself failed (resolver unreachable, SERVFAIL, bad answer) – not "no records"."""
 
+    def __init__(self, msg: str, code: str = "lookup_failed"):
+        super().__init__(msg)
+        self.code = code
+
+
+RCODE_NOERROR, RCODE_NXDOMAIN = 0, 3
+_ADDRESS_TYPES = (_TYPES["A"], _TYPES["AAAA"], _TYPES["CNAME"])
+
+
+def empty_answer_rcode(data: dict | None) -> int | None:
+    """DoH reply -> its rcode, but NOERROR/NXDOMAIN only if the answer holds no A/AAAA/CNAME record.
+
+    A NOERROR reply *with* records means the name resolves (Reviewer iter-2 N2): reporting plain
+    NOERROR would let a caller read a live name as "no data / stale". Such replies, and failed
+    lookups, give None ("cannot confirm the name is empty").
+    """
+    if not isinstance(data, dict) or "error" in data:
+        return None
+    status = data.get("Status")
+    if any(isinstance(a, dict) and a.get("type") in _ADDRESS_TYPES for a in data.get("Answer") or []):
+        return None
+    return status
+
 
 def dns_rcode(name: str, ua: str) -> int | None:
-    """DNS response code for `name` (0 NOERROR, 3 NXDOMAIN); None if the lookup itself failed."""
-    data = _doh(name, "A", ua)
-    return data.get("Status") if isinstance(data, dict) else None
+    """rcode of an A query for `name` (0 NOERROR, 3 NXDOMAIN, 2 SERVFAIL, …) when the answer is empty;
+    None if the lookup failed or the name does have A/AAAA/CNAME records (see empty_answer_rcode)."""
+    return empty_answer_rcode(_doh(name, "A", ua))
 
 
 def dns_strict(name: str, rtype: str, ua: str) -> list[str]:
@@ -171,8 +205,10 @@ def dns_strict(name: str, rtype: str, ua: str) -> list[str]:
     NOERROR (0) and NXDOMAIN (3) are answers; anything else (no response, SERVFAIL, REFUSED) is not.
     """
     data = _doh(name, rtype, ua)
-    if not isinstance(data, dict) or data.get("Status") not in (0, 3):
-        raise DnsLookupError(f"{rtype} {name}")
+    if not isinstance(data, dict) or "error" in data:
+        raise DnsLookupError(f"{rtype} {name}", (data or {}).get("error", "unreachable"))
+    if data.get("Status") not in (RCODE_NOERROR, RCODE_NXDOMAIN):
+        raise DnsLookupError(f"{rtype} {name}", "servfail" if data.get("Status") == 2 else "bad_rcode")
     want = _TYPES[rtype]
     out = []
     for a in data.get("Answer", []) or []:

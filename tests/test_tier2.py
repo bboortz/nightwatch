@@ -329,8 +329,9 @@ class ExposedPathProbeTest(unittest.TestCase):
         f, st, seen, p = self.probe(ROUTES)
         heads = [x for x in seen if x[0] == "HEAD"]
         gets = [x for x in seen if x[0] == "GET"]
-        self.assertEqual(len(heads), 2 + len(ep.PATHS))  # plain + dotfile baseline + one per path
-        # GET only where HEAD said 200
+        self.assertEqual(len(heads), len(ep.PATHS))  # one per path
+        # GET: the two baselines (plain + dotfile, 2 KiB) and the paths whose HEAD said 200
+        gets = [g for g in gets if "nightwatch-" not in g[1]]
         self.assertEqual({g[1] for g in gets}, {"/.env", "/backup.zip", "/phpinfo.php", "/.DS_Store", "/admin/"})
         for path in {s[1] for s in seen}:
             self.assertLessEqual(sum(1 for s in seen if s == ("HEAD", path)), 1)
@@ -534,7 +535,9 @@ class CrtshFailureTest(unittest.TestCase):
         self.assertNotIn("names", st)
 
     def test_other_http_client_failures_are_unreachable(self):
-        for exc in (http.client.RemoteDisconnected("x"), http.client.BadStatusLine("x"), RuntimeError("x")):
+        # RuntimeError used to be listed here; since N3 an unexpected exception is a code bug
+        # (internal_error, see CtlogInternalErrorTest), not an outage
+        for exc in (http.client.RemoteDisconnected("x"), http.client.BadStatusLine("x")):
             fetch, _ = fetch_raising(exc)
             names, st = ctlog.query("example.de", "ua", fetch=fetch, sleep=lambda s: None)
             self.assertEqual((names, st["error"]), (set(), "unreachable"), type(exc).__name__)
@@ -804,6 +807,248 @@ class ExposedPathRegressionTest(unittest.TestCase):
 
         f, st = self.probe_handler(Garbage)
         self.assertEqual((f, st["error"]), ([], "connect_failed"))
+
+
+
+# ------------------------------------------------------------------ Reviewer iteration 2 (N1–N4)
+
+LISTING_SPECS = ("/.git/", "/.svn/", "/.hg/")
+
+
+def shop_page(path: str = "") -> bytes:
+    """An ordinary shop/blog page whose links share names with VCS metadata files."""
+    return (b"<!doctype html><html><head><title>Mein Shop</title></head><body><nav>"
+            b'<a href="store">Shop</a> <a href="storefront/">Storefront</a> <a href="entries">Blog</a> '
+            b'<a href="HEAD">Kopf</a> <a href="requires/">Anforderungen</a> <a href=format>Format</a> '
+            b'<a href="hgrc-guide">Guide</a> <a href=\'logs\'>Protokolle</a>'
+            b"</nav><p>Seite " + path.encode() + b"</p></body></html>")
+
+
+class CatchAllListingTest(unittest.TestCase):
+    """N1: a catch-all site (200 text/html for every path) never yields a .git/.svn/.hg listing finding."""
+
+    SPEC = {s.path: s for s in ep.PATHS}
+
+    def r(self, status, ct="text/html", body=b""):
+        return {"status": status, "headers": {"content-type": ct}, "body": body}
+
+    def vcs(self, findings):
+        return [f for f in findings if f.check == "web.exposed_path"
+                and any(f"{s} " in f.evidence for s in LISTING_SPECS)]
+
+    def test_catch_all_identical_body_has_no_directory_findings(self):
+        f, st, _, _ = ExposedPathProbeTest.probe(self, {}, default=(200, "text/html", shop_page()))
+        self.assertEqual(self.vcs(f), [])
+        self.assertEqual(f, [])
+        self.assertEqual(st["findings"], 0)
+
+    def test_catch_all_echoing_the_path_has_no_directory_findings(self):
+        """Body differs per path (so the baseline hash does not help): the signatures alone must hold."""
+        class Echo(BaseHTTPRequestHandler):
+            def _answer(self, body):
+                data = shop_page(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if body:
+                    self.wfile.write(data)
+
+            def do_GET(self):
+                self._answer(True)
+
+            def do_HEAD(self):
+                self._answer(False)
+
+            def log_message(self, *a):
+                pass
+        f, st = ExposedPathRegressionTest.probe_handler(self, Echo)
+        self.assertEqual(self.vcs(f), [])
+        self.assertEqual(st["findings"], 0)
+
+    def test_loose_or_prefix_hrefs_do_not_match(self):
+        for path in LISTING_SPECS:
+            for body in (b'<a href="store">Shop</a>', b'<a href="storefront/">x</a>', b'<a href=HEAD>x</a>',
+                         b'<a href="HEADER">x</a>', b'<a href="entries.html">x</a>', b'<a href="wc.dbx">x</a>',
+                         b'<a href="hgrc">x</a>', b'<a href="HEAD">x</a>', b'<a href="entries">x</a>',
+                         b"<title>Index of /.gitignore-docs</title>", b"<title>Index of /.git-tutorial</title>",
+                         b"<h1>Index of /.git/</h1>"):
+                self.assertEqual(ep.classify(self.SPEC[path], self.r(200), self.r(200, "text/html", body), self.r(404)),
+                                 ("absent", None), (path, body))
+
+    def test_real_listings_still_match(self):
+        cases = {
+            "/.git/": [b"<html><head><title>Index of /.git</title></head>",
+                       b"<HTML><TITLE>index of /repo/.git/</TITLE>",
+                       b'<pre><a href="HEAD">HEAD</a>\n<a href="objects/">objects/</a>\n<a href="refs/">refs/</a>'],
+            "/.svn/": [b"<title>Index of /.svn/</title>",
+                       b'<a href="entries">entries</a> <a href="wc.db">wc.db</a> <a href="pristine/">pristine/</a>'],
+            "/.hg/": [b"<title>Index of /app/.hg</title>",
+                      b'<a href="requires">requires</a> <a href="store/">store/</a> <a href="00changelog.i">x</a>'],
+        }
+        for path, bodies in cases.items():
+            for body in bodies:
+                self.assertEqual(ep.classify(self.SPEC[path], self.r(200), self.r(200, "text/html", body), self.r(404)),
+                                 ("exposed", CONFIRMED), (path, body))
+
+    def test_body_identical_to_baseline_is_rejected(self):
+        listing = b"<html><title>Index of /.git</title><a href=\"HEAD\">HEAD</a><a href=\"refs/\">refs/</a>"
+        for path in LISTING_SPECS + ("/admin/", "/server-status", "/phpinfo.php"):
+            base = self.r(200, "text/html", listing)
+            self.assertEqual(ep.classify(self.SPEC[path], self.r(200), self.r(200, "text/html", listing), base),
+                             ("absent", None), path)
+        # a different baseline body does not suppress a real listing
+        self.assertEqual(ep.classify(self.SPEC["/.git/"], self.r(200), self.r(200, "text/html", listing),
+                                     self.r(200, "text/html", shop_page())), ("exposed", CONFIRMED))
+
+    def test_baselines_are_bounded_gets_within_the_same_budget(self):
+        f, st, seen, p = ExposedPathProbeTest.probe(self, ROUTES)
+        base = [x for x in seen if "nightwatch-" in x[1]]
+        self.assertEqual(len(base), 2)
+        self.assertEqual({x[0] for x in base}, {"GET"})
+        self.assertEqual(len([x for x in seen if x[0] == "HEAD"]), len(ep.PATHS))
+        self.assertEqual(ep.DEFAULT_MAX_REQUESTS, 34)
+        self.assertLessEqual(len(seen), ep.DEFAULT_MAX_REQUESTS)
+
+
+class NoerrorWithDataTest(unittest.TestCase):
+    """N2: NOERROR with A/AAAA/CNAME records is not "stale"."""
+
+    def doh(self, table):
+        from nightwatch import net
+        from unittest import mock
+        return mock.patch.object(net, "_doh", side_effect=lambda n, t, ua: table.get((n, t), {"Status": 3}))
+
+    def test_rcode_is_only_reported_for_an_empty_answer(self):
+        from nightwatch import net
+        A = {"Status": 0, "Answer": [{"name": "x.example.de.", "type": 1, "data": "192.0.2.1"}]}
+        CN = {"Status": 0, "Answer": [{"name": "x.example.de.", "type": 5, "data": "y.example.net."}]}
+        NXCN = {"Status": 3, "Answer": [{"name": "x.example.de.", "type": 5, "data": "gone.example.net."}]}
+        cases = [({"Status": 0}, net.RCODE_NOERROR), ({"Status": 0, "Answer": []}, net.RCODE_NOERROR),
+                 ({"Status": 3}, net.RCODE_NXDOMAIN), (A, None), (CN, None), (NXCN, None),
+                 ({"Status": 2}, 2), ({"error": "unreachable"}, None)]
+        for reply, want in cases:
+            with self.doh({("x.example.de", "A"): reply}):
+                self.assertEqual(net.dns_rcode("x.example.de", "ua"), want, reply)
+
+    def test_resolve_failed_but_rcode_has_a_record_is_dns_error(self):
+        cfg = make_cfg()
+        consent = require_allowed(cfg, "example.de")
+        st = {"target": "example.de", "tool": "crt.sh", "names": 2, "other_domains": 0, "findings": 0}
+        crt = {"live.example.de", "old.example.de"}
+        A = {"Status": 0, "Answer": [{"name": "live.example.de.", "type": 1, "data": "192.0.2.1"}]}
+        with self.doh({("live.example.de", "A"): A, ("old.example.de", "A"): {"Status": 3}}):
+            # resolve() saw nothing (intermittent DoH failure); the rcode query then gets the A record
+            disc = discover(cfg, consent, crtsh=lambda d: (crt, st), subfinder=lambda d: (set(), None, {}),
+                            resolve=lambda name, rtype: [])
+        ns = {x["host"]: x["reason"] for x in disc["not_scanned"]}
+        self.assertEqual(ns.get("live.example.de"), "dns_error")
+        self.assertNotIn("old.example.de", ns)  # NXDOMAIN: really stale
+        self.assertEqual(disc["coverage"]["crt.sh"][0]["stale"], 1)
+
+
+class CtlogInternalErrorTest(unittest.TestCase):
+    """N3: a bug in the fetch path is `internal_error` with a traceback, not "crt.sh unreachable"."""
+
+    def run_q(self, exc):
+        import contextlib
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            names, st = ctlog.query("example.de", "ua", fetch=fetch_raising(exc, exc)[0], sleep=lambda s: None)
+        return names, st, err.getvalue()
+
+    def test_attribute_error_is_internal_error_with_traceback(self):
+        names, st, err = self.run_q(AttributeError("'NoneType' object has no attribute 'read'"))
+        self.assertEqual((names, st["error"]), (set(), "internal_error"))
+        self.assertIn("Traceback", err)
+        self.assertIn("AttributeError", err)
+        self.assertNotIn("AttributeError", json.dumps(st))  # the row carries a code, not the class name
+
+    def test_expected_failures_keep_their_codes_without_traceback(self):
+        for exc, code in ((urllib.error.URLError(ConnectionRefusedError()), "unreachable"),
+                          (ConnectionResetError(), "unreachable"), (OSError("x"), "unreachable"),
+                          (socket.timeout(), "timeout"), (http.client.IncompleteRead(b""), "invalid_response_truncated"),
+                          (http.client.RemoteDisconnected(), "unreachable"),
+                          (http.client.BadStatusLine("x"), "unreachable")):
+            _, st, err = self.run_q(exc)
+            self.assertEqual(st["error"], code, exc)
+            self.assertEqual(err, "", exc)
+
+    def test_internal_error_is_translated(self):
+        _, st, _ = self.run_q(KeyError("x"))
+        cfg = make_cfg()
+        run = rank({"domain": "example.de", "scan_date": "2026-12-18T00:00:00Z", "findings": [],
+                    "inventory": {"hosts": 0, "services": 0}, "coverage": {"crt.sh": [st]}})
+        en, de = render(cfg, run, "en"), render(cfg, run, "de")
+        self.assertIn("not fully checked on example.de: internal error in the scanner", en)
+        self.assertIn("nicht vollständig geprüft bei example.de: interner Fehler im Prüfprogramm", de)
+        for s in ("KeyError", "internal_error"):
+            self.assertNotIn(s, de)
+            self.assertNotIn(s, en)
+        assert_no_english(self, de)
+
+
+class DohTruncatedTest(unittest.TestCase):
+    """N4: an IncompleteRead while reading a DoH answer is a classified lookup failure, not a crash."""
+
+    def test_incomplete_read_in_json_load(self):
+        from unittest import mock
+        from nightwatch import net
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, *a):
+                raise http.client.IncompleteRead(b'{"Stat', 120)
+        with mock.patch.object(net.urllib.request, "urlopen", return_value=Resp()):
+            self.assertEqual(net._doh("x.example.de", "A", "ua"), {"error": "invalid_response_truncated"})
+            with self.assertRaises(net.DnsLookupError) as cm:
+                net.dns_strict("x.example.de", "A", "ua")
+            self.assertEqual(cm.exception.code, "invalid_response_truncated")
+            self.assertEqual(net.dns("x.example.de", "A", "ua"), [])
+            self.assertIsNone(net.dns_rcode("x.example.de", "ua"))
+
+    def test_other_http_exception_is_classified(self):
+        from unittest import mock
+        from nightwatch import net
+        with mock.patch.object(net.urllib.request, "urlopen", side_effect=http.client.RemoteDisconnected("x")):
+            self.assertEqual(net._doh("x.example.de", "A", "ua"), {"error": "invalid_response_truncated"})
+
+    def test_truncated_doh_from_a_real_socket_does_not_take_discovery_down(self):
+        """Local server announces 200 bytes of JSON and closes after 12: urllib raises IncompleteRead in json.load."""
+        from unittest import mock
+        from nightwatch import net
+
+        class Short(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/dns-json")
+                self.send_header("Content-Length", "200")
+                self.end_headers()
+                self.wfile.write(b'{"Status": 0')
+                self.wfile.flush()
+                self.close_connection = True
+
+            def log_message(self, *a):
+                pass
+        fx = Fixture(Short)
+        try:
+            cfg = make_cfg()
+            consent = require_allowed(cfg, "example.de")
+            st = {"target": "example.de", "tool": "crt.sh", "names": 1, "other_domains": 0, "findings": 0}
+            with mock.patch.object(net, "_DOH", f"http://127.0.0.1:{fx.port}/dns-query"):
+                self.assertEqual(net._doh("app.example.de", "A", "ua"), {"error": "invalid_response_truncated"})
+                disc = discover(cfg, consent, crtsh=lambda d: ({"app.example.de"}, st),
+                                subfinder=lambda d: (set(), None, {}))
+        finally:
+            fx.close()
+        ns = {x["host"]: x["reason"] for x in disc["not_scanned"]}
+        self.assertEqual(ns.get("app.example.de"), "dns_error")
+        self.assertEqual(disc["coverage"]["crt.sh"][0]["stale"], 0)
 
 
 if __name__ == "__main__":

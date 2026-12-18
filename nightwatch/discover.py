@@ -17,9 +17,8 @@ from pathlib import Path
 
 from . import ctlog
 from .config import Config, Consent, host_excluded, host_in_scope, under_domain
-from .net import dns, dns_rcode
+from .net import RCODE_NOERROR, RCODE_NXDOMAIN, dns, dns_rcode
 
-RCODE_NOERROR, RCODE_NXDOMAIN = 0, 3
 
 ROOT = Path(__file__).resolve().parent.parent
 COMMON = ("www", "mail", "webmail", "smtp", "imap", "vpn", "remote", "portal", "admin",
@@ -112,8 +111,10 @@ def discover(cfg: Config, consent: Consent, crtsh=None, subfinder=None, resolve=
             if cname:  # name exists but points nowhere usable: dangling-CNAME candidate
                 cname_only.append({"host": h, "cname": cname})
                 continue
-            # an empty list is also what a failed lookup looks like: only a real
-            # NXDOMAIN / NOERROR answer makes the name stale
+            # an empty list is also what a failed lookup looks like: only a real NXDOMAIN /
+            # NOERROR answer *without* A/AAAA/CNAME records makes the name stale. dns_rcode()
+            # gives None when the follow-up query does find records (the earlier lookups failed
+            # intermittently) – the name is live, so it is listed as dns_error, never stale.
             if rcode(h) in (RCODE_NOERROR, RCODE_NXDOMAIN):
                 stale += h in crt
             else:

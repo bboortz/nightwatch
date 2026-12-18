@@ -18,7 +18,9 @@ import http.client
 import json
 import re
 import socket
+import sys
 import time
+import traceback
 import urllib.error
 from typing import Callable
 
@@ -64,7 +66,8 @@ def query(domain: str, ua: str, timeout: float = 45, retries: int = 1, backoff: 
     report translates it (render.L[lang]["err"]). Codes and their extra keys:
       timeout (timeout_s), http_5xx / http_4xx (http_status), unreachable,
       invalid_response_empty, invalid_response_truncated, invalid_response_not_json,
-      invalid_response_not_list
+      invalid_response_not_list, internal_error (unexpected exception = code bug;
+      the traceback goes to stderr)
     5xx, 404 and empty 200 answers are retried `retries` times: crt.sh answers "no
     results" with `[]`, so a 404 or an empty body is its overload symptom (seen live
     2026-12-14), not an empty result. Timeouts are not retried.
@@ -91,8 +94,12 @@ def query(domain: str, ua: str, timeout: float = 45, retries: int = 1, backoff: 
             return set(), {**status, "error": "invalid_response_truncated"}
         except (http.client.HTTPException, OSError):
             return set(), {**status, "error": "unreachable"}
-        except Exception:  # any other fetch failure must not take the whole run down
-            return set(), {**status, "error": "unreachable"}
+        except Exception:  # noqa: BLE001 – a code bug, not an outage (Reviewer iter-2 N3)
+            # keep the run alive, but never disguise a regression as "crt.sh unreachable":
+            # distinct code in the report, full traceback in the run log (stderr)
+            print(f"nightwatch: internal error while querying crt.sh for {domain}:", file=sys.stderr)
+            traceback.print_exc(file=sys.stderr)
+            return set(), {**status, "error": "internal_error"}
         if not (raw or b"").strip():
             err = {"error": "invalid_response_empty"}
             if retry:

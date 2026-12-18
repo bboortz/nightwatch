@@ -93,7 +93,8 @@ L = {
                 "invalid_response_not_json": "ungültige Antwort (kein JSON)",
                 "invalid_response_not_list": "ungültige Antwort (unerwartetes Format)",
                 "connect_failed": "keine Verbindung (abgelehnt oder Zeitüberschreitung)",
-                "paths_unanswered": "kein Pfad verwertbar beantwortet ({unanswered} ohne Antwort, mit 429 oder 5xx)"},
+                "paths_unanswered": "kein Pfad verwertbar beantwortet ({unanswered} ohne Antwort, mit 429 oder 5xx)",
+                "internal_error": "interner Fehler im Prüfprogramm (Details im Lauf-Protokoll)"},
         "footer": ("Scan-Zeitpunkt: {ts}. Ergebnisse wurden ausschließlich mit nicht-invasiven Prüfungen und mit "
                    "Einwilligung ({consent}) erhoben. Vertraulich."),
         "name": "Deutsch",
@@ -171,7 +172,8 @@ L = {
                 "invalid_response_not_json": "invalid answer (not JSON)",
                 "invalid_response_not_list": "invalid answer (unexpected format)",
                 "connect_failed": "no connection (refused or timed out)",
-                "paths_unanswered": "no path answered usably ({unanswered} without answer, with 429 or 5xx)"},
+                "paths_unanswered": "no path answered usably ({unanswered} without answer, with 429 or 5xx)",
+                "internal_error": "internal error in the scanner (details in the run log)"},
         "footer": ("Scan time: {ts}. Results were collected only with non-intrusive checks and with "
                    "consent ({consent}). Confidential."),
         "name": "English",
