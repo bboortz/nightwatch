@@ -401,6 +401,7 @@ class ScanWiringTest(unittest.TestCase):
                 mock.patch.object(scan_mod, "scan_tls", return_value=([], {})), \
                 mock.patch.object(scan_mod, "run_testssl", side_effect=ssl_st) as rt, \
                 mock.patch.object(scan_mod, "run_ssh_audit", side_effect=ssh_st) as rs, \
+                mock.patch.object(scan_mod, "depth_checks", return_value=[]), \
                 mock.patch.object(scan_mod, "check_dns",
                                   return_value=([], {"target": "example.de", "tool": "dns", "error": "dns_lookup_failed"})):
             out = scan_mod.scan(cfg, CONSENT, d, resolver=object())

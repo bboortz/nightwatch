@@ -11,17 +11,25 @@ from __future__ import annotations
 
 import re
 import ssl
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .checks.caa import run_caa
+from .checks.cookies import cookie_findings
+from .checks.cors import run_cors
 from .checks.dns_hygiene import DohResolver, check_dns, mail_findings
 from .checks.exposed_paths import DEFAULT_MAX_REQUESTS as EXPOSED_MAX
 from .checks.exposed_paths import probe_exposed_paths
 from .checks.headers import header_findings
+from .checks.hsts_preload import run_hsts_preload
+from .checks.mixed_content import LANDING_BYTES, mixed_content_findings
+from .checks.mta_sts import run_mta_sts
+from .checks.security_txt import run_security_txt
 from .checks.ssh import PINNED as SSH_AUDIT_PINNED
 from .checks.ssh import run_ssh_audit
 from .checks.tls import run_testssl, testssl_version
-from .config import Config, Consent, ip_probe_allowed
+from .config import Config, Consent, NotAllowed, ip_probe_allowed
 from .model import CONFIRMED, Finding
 from .net import Prober
 
@@ -132,11 +140,13 @@ def scan_ports(p: Prober, host: str, ip: str) -> list[dict]:
 def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding], dict]:
     base = f"{scheme}://{host}" + ("" if port in (80, 443) else f":{port}")
     out: list[Finding] = []
-    r = p.http_get(base + "/")
+    r = p.http_get(base + "/", max_bytes=LANDING_BYTES if scheme == "https" else 4096)
     if r is None:
         return out, {}
     hdr = r["headers"]
-    info = {"url": base + "/", "status": r["status"], "server": hdr.get("server", "")}
+    info = {"url": base + "/", "status": r["status"], "server": hdr.get("server", ""),
+            "hsts": hdr.get("strict-transport-security")}
+    cookies = list(r.get("set_cookies") or [])
     # Only a 2xx response actually serves page content. Error pages (e.g. 502 from a
     # dead upstream) and redirects are not evidence for these two findings.
     serves_content = 200 <= r["status"] < 300
@@ -164,6 +174,13 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
 
     if serves_content:
         out += header_findings(host, port, base + "/", r["status"], hdr)
+        mixed = mixed_content_findings(host, port, base + "/", r.get("body") or b"")
+        out += mixed
+        info["mixed_content"] = {"target": f"{host}:{port}", "tool": "mixed-content", "findings": len(mixed),
+                                 "truncated": len(r.get("body") or b"") >= LANDING_BYTES}
+    # CORS: one extra GET with a probe Origin per HTTPS endpoint that answered
+    f, info["cors"] = run_cors(p, host, port, base + "/")
+    out += f
 
     prod = _server_product(hdr.get("server", "")) or _server_product(hdr.get("x-powered-by", ""))
     if prod:
@@ -193,7 +210,11 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
                                "Turn on a limit for failed login attempts."],
                     owner_hint="Web agency / web host",
                     verify=f"From an outside IP: `curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` returns 403.")}))
+            cookies += list(rr.get("set_cookies") or [])
             break
+    ck = cookie_findings(host, port, base + "/", cookies, https=True)
+    out += ck
+    info["cookies"] = {"target": f"{host}:{port}", "tool": "cookies", "findings": len(ck), "cookies": len(cookies)}
     return out, info
 
 
@@ -265,7 +286,10 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
     seen_ip: dict[str, list[dict]] = {}
     skipped: list[dict] = []
     coverage: dict[str, list[dict]] = {"testssl.sh": [], "ssh-audit": [], "headers": [], "dns": [],
-                                       "exposed-paths": []}
+                                       "exposed-paths": [], "security.txt": [], "hsts-preload": [], "caa": [],
+                                       "cookies": [], "cors": [], "mixed-content": [], "mta-sts": []}
+    sectxt_endpoints: dict[str, str] = {}
+    apex_hsts: str | None = None
     sf = (disc.get("sources") or {}).get("subfinder_status")
     if sf:
         coverage["subfinder"] = [sf]
@@ -301,6 +325,12 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
                 if info:
                     web_ok[port] = scheme
                 if scheme == "https":
+                    for k in ("cookies", "cors", "mixed-content"):
+                        row = info.get(k.replace("-", "_"))
+                        if row:
+                            coverage[k].append(row)
+                    if host == consent.domain and port == 443 and info.get("hsts"):
+                        apex_hsts = info["hsts"]
                     coverage["headers"].append({"target": f"{host}:{port}", "tool": "headers",
                                                 "findings": sum(x.check.startswith("web.headers") for x in f)}
                                                if 200 <= info.get("status", 0) < 300 else
@@ -317,6 +347,7 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
                 f, st = probe_exposed_paths(p, host, web_ok[port], port, path_cap(cfg))
                 findings += f
                 coverage["exposed-paths"].append(st)
+                sectxt_endpoints[host] = f"{web_ok[port]}://{host}" + ("" if port in (80, 443) else f":{port}")
                 break
         for port in (443, 8443):
             if port in open_ports:
@@ -325,12 +356,44 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
                 f, st = run_testssl(p, cfg, host, ip, port)
                 findings += f
                 coverage["testssl.sh"].append(st)
-    f, st = check_dns(consent, disc, resolver or DohResolver(cfg.user_agent))
+    resolver = resolver or DohResolver(cfg.user_agent)
+    f, st = check_dns(consent, disc, resolver)
     findings += f
     coverage["dns"].append(st)
+    findings += depth_checks(cfg, consent, disc, p, resolver, sectxt_endpoints, apex_hsts, coverage)
     # de-duplicate by id
     uniq = {f.id: f for f in findings}
     tools = {"testssl.sh": testssl_version() if any("error" not in c for c in coverage["testssl.sh"]) else None,
              "ssh-audit": SSH_AUDIT_PINNED if any("error" not in c for c in coverage["ssh-audit"]) else None}
     return {"findings": list(uniq.values()), "services": services, "probes": p.count,
-            "skipped_private": skipped, "tools": tools, "coverage": coverage}
+            "skipped_private": skipped, "tools": tools, "coverage": coverage, "requests_log": p.log}
+
+
+def depth_checks(cfg: Config, consent: Consent, disc: dict, p: Prober, resolver, sectxt_endpoints: dict[str, str],
+                 apex_hsts: str | None, coverage: dict) -> list[Finding]:
+    """Domain-level depth checks (BEN-57): security.txt, HSTS preload, CAA, MTA-STS/TLS-RPT.
+    Per-endpoint ones (cookies, CORS, mixed content) run inside scan_web.
+
+    A crash in one check becomes `error: internal_error` on its coverage row (never a silent pass,
+    never a failed run). NotAllowed always propagates: the scope gate is not an error to swallow.
+    """
+    out: list[Finding] = []
+    domain = consent.domain
+    mx = (disc.get("dns") or {}).get("mx") or []
+    jobs = [
+        ("security.txt", lambda: run_security_txt(p, domain, sectxt_endpoints) if sectxt_endpoints else ([], [])),
+        ("hsts-preload", lambda: run_hsts_preload(cfg.paths.get("cache_dir", "cache"), cfg.user_agent, domain, apex_hsts)),
+        ("caa", lambda: run_caa(resolver, domain)),
+        ("mta-sts", lambda: run_mta_sts(p, resolver, domain, mx)),
+    ]
+    for tool, job in jobs:
+        try:
+            f, st = job()
+        except NotAllowed:
+            raise
+        except Exception as e:  # noqa: BLE001 - reported on the coverage row, see docstring
+            print(f"nightwatch: internal error in {tool} check: {e!r}", file=sys.stderr)
+            f, st = [], {"target": domain, "tool": tool, "error": "internal_error"}
+        out += f
+        coverage[tool] += st if isinstance(st, list) else [st]
+    return out
