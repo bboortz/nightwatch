@@ -41,7 +41,8 @@ L = {
         "checks": [
             "Inventar: Zertifikatstransparenz (crt.sh), passive Subdomain-Suche (subfinder), DNS-Abfragen",
             "Offene Ports: TCP-Verbindungsaufbau zu ausgewählten Fernzugriffs-, Datenbank- und Webports, nur freiwillig gesendete Banner gelesen",
-            "Web: wenige harmlose GET-Anfragen je Host (Admin-Seiten, .git/.env); Sicherheits-Header HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy",
+            "Web: wenige harmlose GET-Anfragen je Host (Admin-Seiten); Sicherheits-Header HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy",
+            "Offenliegende Dateien: feste Liste von 16 Pfaden (.git, .env, Datenbank-Sicherungen, Konfigurationskopien, .svn/.hg, server-status, phpinfo, .DS_Store) – je Pfad höchstens ein HEAD und ein GET, max. 34 Anfragen je Host, kein Fuzzing; Inhalte werden nicht gespeichert",
             "TLS/Zertifikate: Handshake, Ablaufdatum, Gültigkeit; testssl.sh (nur -p -s -S): Protokollversionen, schwache Cipher-Gruppen, Schlüssel/Signatur des Zertifikats",
             "SSH: ssh-audit (wenige Verbindungen mit Schlüsseltausch, keine Anmeldung, kein Verbindungsraten-Test): Schlüsseltausch-, Host-Schlüssel-, MAC- und Cipher-Auswahl, OpenSSH-Alter",
             "Mail/DNS: SPF (Vorhandensein, Strenge, Anzahl DNS-Abfragen), DMARC (Richtlinie), DKIM (gängige Selektoren, ohne Gewähr), verwaiste CNAME-Einträge",
@@ -52,8 +53,9 @@ L = {
         "skipped": ("Nicht geprüft, weil sie auf private/interne Adressen zeigen: {names}. "
                     "Die Namen sind trotzdem öffentlich sichtbar (DNS/Zertifikatslogs) und verraten interne Strukturen."),
         "tools": "Werkzeugversionen", "sources": "Datenquellen", "as_of": "Stand",
-        "cov": {"subfinder": "Passive Subdomain-Suche (subfinder)", "testssl.sh": "TLS-Tiefenprüfung (testssl.sh)", "ssh-audit": "SSH-Konfiguration (ssh-audit)",
-                "headers": "Sicherheits-Header", "dns": "DNS-Hygiene (SPF/DMARC/DKIM/CNAME)"},
+        "cov": {"subfinder": "Passive Subdomain-Suche (subfinder)", "crt.sh": "Zertifikatstransparenz (crt.sh)", "testssl.sh": "TLS-Tiefenprüfung (testssl.sh)", "ssh-audit": "SSH-Konfiguration (ssh-audit)",
+                "headers": "Sicherheits-Header", "exposed-paths": "Offenliegende Dateien (16 Pfade)",
+                "dns": "DNS-Hygiene (SPF/DMARC/DKIM/CNAME)"},
         "cov_ok": "{n} {nt} geprüft, {f} {ft}", "cov_none": "kein passendes Ziel gefunden",
         "cov_nt": ("Ziel", "Ziele"), "cov_ft": ("Fund", "Funde"),
         "cov_err": "nicht vollständig geprüft bei {t}: {e}", "cov_skip": "{n} übersprungen (keine Seite mit Inhalt)",
@@ -61,9 +63,18 @@ L = {
         "sect": {"protocols": "Protokolle", "ciphers": "Cipher-Gruppen", "server_defaults": "Zertifikat/Server-Standards"},
         "sect_state": {"complete": "vollständig", "incomplete": "unvollständig", "inconclusive": "nicht eindeutig",
                        "missing": "nicht geprüft"},
-        "err": {"not_installed": "Werkzeug nicht installiert", "disabled": "in der Konfiguration abgeschaltet",
-                "missing_deps": "benötigte Programme fehlen", "timeout": "Zeitüberschreitung",
-                "tool_failed": "Werkzeug ließ sich nicht starten", "no_output": "keine Ausgabe",
+        "cov_ct": "{n} Namen unter der Domain ({s} ohne DNS-Eintrag); {o} Namen anderer Domains aus denselben Zertifikaten verworfen",
+        "cov_req": "{r} Anfragen", "cov_cap": "Anfragelimit ({c}) erreicht, Liste nicht vollständig geprüft",
+        "not_scanned": "Gefunden, aber nicht geprüft: {items}",
+        "ns_reason": {"not_allowlisted": "laut Einwilligung ausgenommen", "host_cap": "über dem Host-Limit",
+                      "dns_error": "DNS-Abfrage fehlgeschlagen"},
+        "cov_partial": "teilweise geprüft bei {t}: {u} von {n} Pfaden ohne verwertbare Antwort (keine Antwort, 429 oder 5xx)",
+        "err": {"not_installed": "Werkzeug nicht installiert",
+                "disabled": "in der Konfiguration abgeschaltet",
+                "missing_deps": "benötigte Programme fehlen",
+                "timeout": "Zeitüberschreitung",
+                "tool_failed": "Werkzeug ließ sich nicht starten",
+                "no_output": "keine Ausgabe",
                 "invalid_output": "Ausgabe nicht lesbar",
                 "incomplete_output": "Ausgabe unvollständig (Prüfung vorzeitig abgebrochen)",
                 "incomplete_section": "Prüfabschnitt nur teilweise ausgegeben",
@@ -71,8 +82,18 @@ L = {
                 "tool_error": "Werkzeug meldete einen Fehler, Ergebnis verworfen",
                 "connection_error": "Verbindung zum SSH-Dienst fehlgeschlagen",
                 "tool_fatal": "Werkzeug hat die Prüfung mit einem Fehler abgebrochen",
-                "no_tls": "kein TLS-Handshake auf diesem Port", "no_ssh": "kein SSH-Handshake auf diesem Port",
-                "dns_lookup_failed": "DNS-Abfragen fehlgeschlagen, davon abhängige Prüfungen ausgelassen"},
+                "no_tls": "kein TLS-Handshake auf diesem Port",
+                "no_ssh": "kein SSH-Handshake auf diesem Port",
+                "dns_lookup_failed": "DNS-Abfragen fehlgeschlagen, davon abhängige Prüfungen ausgelassen",
+                "http_5xx": "Serverfehler (HTTP {http_status})",
+                "http_4xx": "Anfrage abgelehnt (HTTP {http_status})",
+                "unreachable": "nicht erreichbar",
+                "invalid_response_empty": "leere Antwort (Dienst vermutlich überlastet)",
+                "invalid_response_truncated": "Antwort unvollständig übertragen",
+                "invalid_response_not_json": "ungültige Antwort (kein JSON)",
+                "invalid_response_not_list": "ungültige Antwort (unerwartetes Format)",
+                "connect_failed": "keine Verbindung (abgelehnt oder Zeitüberschreitung)",
+                "paths_unanswered": "kein Pfad verwertbar beantwortet ({unanswered} ohne Antwort, mit 429 oder 5xx)"},
         "footer": ("Scan-Zeitpunkt: {ts}. Ergebnisse wurden ausschließlich mit nicht-invasiven Prüfungen und mit "
                    "Einwilligung ({consent}) erhoben. Vertraulich."),
         "name": "Deutsch",
@@ -98,7 +119,8 @@ L = {
         "checks": [
             "Inventory: certificate transparency (crt.sh), passive subdomain search (subfinder), DNS lookups",
             "Open ports: TCP connects to selected remote-access, database and web ports; only banners the service sends by itself are read",
-            "Web: a few harmless GET requests per host (admin pages, .git/.env); security headers HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy",
+            "Web: a few harmless GET requests per host (admin pages); security headers HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy",
+            "Exposed files: fixed list of 16 paths (.git, .env, database backups, config copies, .svn/.hg, server-status, phpinfo, .DS_Store) – at most one HEAD and one GET per path, max. 34 requests per host, no fuzzing; content is not stored",
             "TLS/certificates: handshake, expiry date, validity; testssl.sh (-p -s -S only): protocol versions, weak cipher groups, certificate key/signature",
             "SSH: ssh-audit (a few connections with key exchange, no login, no connection-rate test): key exchange, host key, MAC and cipher selection, OpenSSH age",
             "Mail/DNS: SPF (presence, strictness, DNS lookup count), DMARC (policy), DKIM (common selectors, best effort), dangling CNAME records",
@@ -109,8 +131,9 @@ L = {
         "skipped": ("Not checked because they point to private/internal addresses: {names}. "
                     "The names are still publicly visible (DNS/certificate logs) and reveal internal structure."),
         "tools": "Tool versions", "sources": "Data sources", "as_of": "as of",
-        "cov": {"subfinder": "Passive subdomain search (subfinder)", "testssl.sh": "TLS deep check (testssl.sh)", "ssh-audit": "SSH configuration (ssh-audit)",
-                "headers": "Security headers", "dns": "DNS hygiene (SPF/DMARC/DKIM/CNAME)"},
+        "cov": {"subfinder": "Passive subdomain search (subfinder)", "crt.sh": "Certificate transparency (crt.sh)", "testssl.sh": "TLS deep check (testssl.sh)", "ssh-audit": "SSH configuration (ssh-audit)",
+                "headers": "Security headers", "exposed-paths": "Exposed files (16 paths)",
+                "dns": "DNS hygiene (SPF/DMARC/DKIM/CNAME)"},
         "cov_ok": "{n} {nt} checked, {f} {ft}", "cov_none": "no matching target found",
         "cov_nt": ("target", "targets"), "cov_ft": ("finding", "findings"),
         "cov_err": "not fully checked on {t}: {e}", "cov_skip": "{n} skipped (no page with content)",
@@ -118,9 +141,18 @@ L = {
         "sect": {"protocols": "protocols", "ciphers": "cipher groups", "server_defaults": "certificate/server defaults"},
         "sect_state": {"complete": "complete", "incomplete": "incomplete", "inconclusive": "inconclusive",
                        "missing": "not checked"},
-        "err": {"not_installed": "tool not installed", "disabled": "turned off in the configuration",
-                "missing_deps": "required programs missing", "timeout": "timed out",
-                "tool_failed": "tool could not be started", "no_output": "no output",
+        "cov_ct": "{n} names under the domain ({s} without DNS record); {o} names of other domains from the same certificates discarded",
+        "cov_req": "{r} requests", "cov_cap": "request cap ({c}) reached, list not fully checked",
+        "not_scanned": "Discovered but not scanned: {items}",
+        "ns_reason": {"not_allowlisted": "excluded by the consent", "host_cap": "over the host limit",
+                      "dns_error": "DNS lookup failed"},
+        "cov_partial": "partially checked on {t}: {u} of {n} paths without a usable answer (no answer, 429 or 5xx)",
+        "err": {"not_installed": "tool not installed",
+                "disabled": "turned off in the configuration",
+                "missing_deps": "required programs missing",
+                "timeout": "timed out",
+                "tool_failed": "tool could not be started",
+                "no_output": "no output",
                 "invalid_output": "output not readable",
                 "incomplete_output": "incomplete output (check stopped partway)",
                 "incomplete_section": "check section only partly reported",
@@ -128,8 +160,18 @@ L = {
                 "tool_error": "tool reported an error, result discarded",
                 "connection_error": "SSH service connection failed",
                 "tool_fatal": "tool stopped the check with an error",
-                "no_tls": "no TLS handshake on this port", "no_ssh": "no SSH handshake on this port",
-                "dns_lookup_failed": "DNS lookups failed, dependent checks left out"},
+                "no_tls": "no TLS handshake on this port",
+                "no_ssh": "no SSH handshake on this port",
+                "dns_lookup_failed": "DNS lookups failed, dependent checks left out",
+                "http_5xx": "server error (HTTP {http_status})",
+                "http_4xx": "request refused (HTTP {http_status})",
+                "unreachable": "unreachable",
+                "invalid_response_empty": "empty answer (service probably overloaded)",
+                "invalid_response_truncated": "answer cut off during transfer",
+                "invalid_response_not_json": "invalid answer (not JSON)",
+                "invalid_response_not_list": "invalid answer (unexpected format)",
+                "connect_failed": "no connection (refused or timed out)",
+                "paths_unanswered": "no path answered usably ({unanswered} without answer, with 429 or 5xx)"},
         "footer": ("Scan time: {ts}. Results were collected only with non-intrusive checks and with "
                    "consent ({consent}). Confidential."),
         "name": "English",
@@ -231,9 +273,19 @@ def _llm_wording(cfg: Config, findings: list[Finding]) -> None:
 
 
 def _err_text(r: dict, t: dict) -> str:
-    """Status row -> localized reason. Known codes are translated; unknown values pass through."""
-    e = t["err"].get(r["error"], r["error"])
+    """Status row -> localized reason. Known codes are translated (placeholders filled from the row);
+    unknown values pass through. Exit code, timeout and testssl.sh section states are appended."""
+    tpl = t["err"].get(r["error"])
+    if tpl is None:
+        e = str(r["error"])
+    else:
+        try:
+            e = tpl.format(**r)
+        except (KeyError, ValueError, IndexError):
+            e = tpl.split(" (")[0].split(" {")[0]
     extra = [r["detail"]] if r.get("detail") else []
+    if r.get("timeout_s"):
+        extra.append(f'{r["timeout_s"]:g} s')
     if r.get("exit_code"):
         extra.append(t["cov_exit"].format(c=r["exit_code"]))
     # testssl.sh: say which sections were complete, partial or not reached – "section skipped by
@@ -258,13 +310,25 @@ def _coverage(cov: dict, t: dict) -> list[str]:
         errs = [r for r in rows if "error" in r]
         skipped = [r for r in rows if "skipped" in r]
         nf = sum(r["findings"] for r in done)
-        # discovery tools (subfinder) report names, not findings: state the name count instead
-        parts = [t["cov_ok"].format(n=len(done), nt=_plural(len(done), t["cov_nt"]), f=nf,
-                                    ft=_plural(nf, t["cov_ft"]))] if done and not all("names" in r for r in done) else []
+        if tool == "crt.sh":
+            parts = [t["cov_ct"].format(n=r.get("names", 0), s=r.get("stale", 0), o=r.get("other_domains", 0)) for r in done]
+        elif done and not all("names" in r for r in done):
+            # discovery tools (subfinder) report names, not findings: state the name count instead
+            parts = [t["cov_ok"].format(n=len(done), nt=_plural(len(done), t["cov_nt"]), f=nf,
+                                        ft=_plural(nf, t["cov_ft"]))]
+        else:
+            parts = []
+        req = sum(r.get("requests", 0) for r in rows)
+        if req:
+            parts.append(t["cov_req"].format(r=req))
+        parts += [f'{r["target"]}: {t["cov_cap"].format(c=r["capped"])}' for r in rows if r.get("capped")]
+        parts += [t["cov_partial"].format(t=r["target"], u=r["unanswered"], n=r["unanswered"] + r.get("paths", 0))
+                  for r in done if r.get("unanswered")]
         if skipped:
             parts.append(t["cov_skip"].format(n=len(skipped)))
         parts += [t["cov_err"].format(t=r["target"], e=_err_text(r, t)) for r in errs]
-        parts += [t["cov_names"].format(n=r["names"]) for r in done if "names" in r]
+        if tool != "crt.sh":
+            parts += [t["cov_names"].format(n=r["names"]) for r in done if "names" in r]
         sel = [s for r in done for s in r.get("dkim_selectors", [])]
         if sel:
             parts.append(t["cov_dkim"].format(s=", ".join(sel)))
@@ -342,6 +406,10 @@ def render(cfg: Config, run: dict, lang: str | None = None, alternates: dict[str
     if skipped:
         names = ", ".join(s["host"] for s in skipped)
         h.append(f"<li>{escape(t['skipped'].format(names=names))}</li>")
+    ns = run.get("not_scanned") or []
+    if ns:
+        items = ", ".join(f"{x['host']} ({t['ns_reason'].get(x['reason'], x['reason'])})" for x in ns)
+        h.append(f"<li>{escape(t['not_scanned'].format(items=items))}</li>")
     h += _coverage(run.get("coverage") or {}, t)
     ver = ", ".join(f"{k} {v}" for k, v in {**tools, "nightwatch": run.get("version")}.items() if v)
     if ver:

@@ -32,6 +32,9 @@ class Consent:
     reference: str
     ip_ranges: list[str] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)
+    # subdomains the owner did NOT consent to (e.g. a shop run by a SaaS provider).
+    # Exact names, or "*.sub.example.de" for everything below sub.example.de.
+    exclude_hosts: list[str] = field(default_factory=list)
 
     def networks(self):
         return [ipaddress.ip_network(r, strict=False) for r in self.ip_ranges]
@@ -89,6 +92,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
             reference=str(entry["reference"]),
             ip_ranges=list(entry.get("ip_ranges", [])),
             checks=list(entry.get("checks", [])),
+            exclude_hosts=[str(h).strip().lower().rstrip(".") for h in entry.get("exclude_hosts", [])],
         )
         c.networks()  # validate ranges early
         allow[dom] = c
@@ -143,13 +147,32 @@ def require_allowed(cfg: Config, domain: str) -> Consent:
     return consent
 
 
+def under_domain(consent: Consent, host: str) -> bool:
+    """True if `host` is the consented (registrable) domain or a name below it."""
+    h = (host or "").strip().lower().rstrip(".")
+    return h == consent.domain or h.endswith("." + consent.domain)
+
+
+def host_excluded(consent: Consent, host: str) -> bool:
+    """True if the allowlist entry explicitly excludes `host` (`exclude_hosts`)."""
+    h = (host or "").strip().lower().rstrip(".")
+    for x in consent.exclude_hosts:
+        if x.startswith("*."):
+            if h == x[2:] or h.endswith(x[1:]):
+                return True
+        elif h == x:
+            return True
+    return False
+
+
 def host_in_scope(consent: Consent, host: str) -> bool:
-    """True if `host` is the consented domain, a subdomain of it, or an IP in a consented range."""
+    """True if `host` is the consented domain or a subdomain of it that is not excluded,
+    or an IP in a consented range."""
     h = (host or "").strip().lower().rstrip(".")
     try:
         ip = ipaddress.ip_address(h)
     except ValueError:
-        return h == consent.domain or h.endswith("." + consent.domain)
+        return under_domain(consent, h) and not host_excluded(consent, h)
     return any(ip in n for n in consent.networks())
 
 

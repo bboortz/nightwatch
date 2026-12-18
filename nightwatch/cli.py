@@ -50,7 +50,8 @@ def cmd_run(cfg, args) -> int:
         "consent_reference": f"{consent.granted_by}, {consent.granted_on}: {consent.reference}",
         "discovery": disc, "services": sc["services"], "findings": sc["findings"],
         "probes": sc["probes"], "skipped_private": sc.get("skipped_private", []),
-        "coverage": sc.get("coverage", {}),
+        "coverage": {**disc.get("coverage", {}), **sc.get("coverage", {})},
+        "not_scanned": disc.get("not_scanned", []),
         "tools": {**sc["tools"], "subfinder": disc["sources"].get("subfinder_version")},
         "inventory": {"hosts": len(disc["hosts"]), "services": len(sc["services"])},
     }

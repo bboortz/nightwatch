@@ -6,8 +6,8 @@ A throwaway prototype: **one command turns one allowlisted domain into an HTML r
 
 ## Guardrails (built in, not optional)
 
-- **Allowlist only.** `run` refuses any domain that has no entry in the config's `[[allowlist]]` with `granted_by`, `granted_on`, `contact` and `reference` (exit code 2, nothing is sent over the network). During the scan, every host is checked again (`require_in_scope`: only the domain, its subdomains and explicitly consented IP ranges; only public IPs) before the first packet, including before the external tools testssl.sh and ssh-audit are started.
-- **Non-intrusive.** The scan only opens TCP connections, reads banners that services send anyway, does TLS handshakes, sends a few GET requests per host, runs `testssl.sh -p -s -S` (protocols, cipher categories, certificate; no `-U` vulnerability probes) and `ssh-audit --skip-rate-test` (a few connections with key exchange and host-key/modulus tests; never the connection-flood test), and reads public DNS records. There is no exploitation, no login attempts, no brute force and no fuzzing.
+- **Allowlist only.** `run` refuses any domain that has no entry in the config's `[[allowlist]]` with `granted_by`, `granted_on`, `contact` and `reference` (exit code 2, nothing is sent over the network). During the scan, every host is checked again (`require_in_scope`: only the domain, its subdomains minus any the entry lists in `exclude_hosts`, and explicitly consented IP ranges; only public IPs) before the first packet, including before the external tools testssl.sh and ssh-audit are started.
+- **Non-intrusive.** The scan only opens TCP connections, reads banners that services send anyway, does TLS handshakes, sends a few GET requests per host plus the fixed 16-path exposed-file list (at most 34 HEAD/GET requests per host), runs `testssl.sh -p -s -S` (protocols, cipher categories, certificate; no `-U` vulnerability probes) and `ssh-audit --skip-rate-test` (a few connections with key exchange and host-key/modulus tests; never the connection-flood test), and reads public DNS records. There is no exploitation, no login attempts, no brute force and no fuzzing.
 - **Rate-limited** (`[rate].requests_per_second`, default 2/s), and every request sends a **scanner user agent with a contact address** (`[scanner]`). The config will not load unless the user agent contains the contact address.
 - **"likely" label.** Every CVE match based on a version banner is marked `likely`, never `confirmed`.
 - **Data protection.** Results stay local in `data/` (git-ignored). `python -m nightwatch delete <domain>` deletes all stored results for a domain.
@@ -54,7 +54,7 @@ python3 -m nightwatch run example.de --no-enrich          # without NVD/KEV/EPSS
 python3 -m nightwatch render data/example.de/<ts>.json    # re-render the reports only
 python3 -m nightwatch render new.json --previous old.json # compare: closed findings
 python3 -m nightwatch delete example.de                   # GDPR deletion
-python3 -m unittest                                       # tests (allowlist, rank, render, Tier 1 parsers)
+python3 -m unittest                                       # tests (allowlist, rank, render, Tier 1 parsers, Tier 2 against local fixture servers)
 ```
 
 **Rerun after a fix:** `run` compares automatically with the last run of the same domain. Findings that disappeared show up in the report under "Closed since last scan" ("Seit dem letzten Scan geschlossen" in German).
@@ -65,8 +65,8 @@ Five stages, with one JSON run file passed between them (`nightwatch/`):
 
 | Stage | Module | Content |
 | --- | --- | --- |
-| 1 discover | `discover.py` | crt.sh, subfinder (passive), DNS over HTTPS; at most `max_hosts` hosts |
-| 2 scan | `scan.py` + `checks/` | ports (remote access/databases/web), admin pages, `.git`/`.env`, TLS certificate; Tier 1: testssl.sh, ssh-audit, security headers, DNS hygiene (see below) |
+| 1 discover | `discover.py`, `ctlog.py` | crt.sh (Tier 2), subfinder (passive), DNS over HTTPS; at most `max_hosts` hosts; everything else listed as "discovered but not scanned" |
+| 2 scan | `scan.py` + `checks/` | ports (remote access/databases/web), admin pages, TLS certificate; Tier 1: testssl.sh, ssh-audit, security headers, DNS hygiene; Tier 2: exposed-path list (see below) |
 | 3 enrich | `enrich.py` | NVD (CPE from banner), CISA KEV, FIRST EPSS; cached in `cache/` with the download date |
 | 4 rank | `rank.py` | KEV → remote access/database → EPSS → CVSS → severity; traffic light; top 3–5; closed findings |
 | 5 render | `render.py` | one HTML report per language (English + German), template-only; white-label block from the config |
@@ -91,6 +91,26 @@ Choices made (Benni can override):
 - **Exit codes:** every external tool has an explicit list of accepted exit codes (testssl.sh 0/1, ssh-audit 0/2/3, subfinder 0); anything else is a tool error, and no findings are drawn from that run. testssl.sh exit 1 ("one ambiguous result") is accepted only if all three sections are complete. Details and upstream sources: "Exit code handling — audit" in `docs/tool-roadmap.md`.
 - testssl.sh and ssh-audit do their own handshakes outside the 2 req/s limiter; each run counts as one gated probe. Both are small: a few dozen handshakes per endpoint for testssl, a handful of connections for ssh-audit.
 
+## Tier 2 checks
+
+| Tool | Runs against | Reports |
+| --- | --- | --- |
+| crt.sh CT-log discovery (`ctlog.py`) | the consented domain, one JSON query to crt.sh (nothing sent to the target) | no findings of its own: feeds names into discovery. "What was checked" states how many names were found, how many had no DNS record, and how many names of *other* domains in the same certificates were discarded (counted, never stored). Timeout, 5xx/404, empty or truncated answer, non-JSON → "not run" with the reason in the report language; the rest of the run continues. A CT name whose DNS lookup *failed* (resolver unreachable, SERVFAIL) is listed as "discovered but not scanned (DNS lookup failed)"; only a real NXDOMAIN / empty NOERROR answer counts as "without DNS record" |
+| Exposed-path list (`checks/exposed_paths.py`) | one web endpoint per host (HTTPS first, else HTTP) | `web.exposed_path` (16 fixed paths; severity per path: `.git`, `.env`, SQL/ZIP backups, config copies, `.svn`/`.hg` high; `server-status`, `phpinfo.php`, `/admin/` listing medium; `.DS_Store` low), `web.exposed_path_protected` (401/403 on listed paths: "blocked, existence not confirmed", one low/`likely` finding per host) |
+
+Request budget for the exposed-path list, per host: 2 baseline HEADs to random missing paths (one plain, one starting with a dot) + 1 HEAD per path + 1 GET (≤ 2 KiB, content checked in memory, never stored) only for paths whose HEAD returned 200. Hard cap 34, typical 18–21. `[rate].exposed_paths_max_requests` can only lower the cap (larger values are clamped to 34); when it is hit, the report says so.
+
+A path that gets no answer, a 429 or a 5xx is *not* counted as "not found": the report says "partially checked: n of 16 paths without a usable answer", and if no path got a usable answer the check is listed as "not run".
+
+Classification: a 200 is only a finding if the content matches the file's signature (`confirmed`), or if the content type fits the file and is neither HTML nor what the server returns for a missing path (`likely`). For file paths (everything except the `.git/`/`.svn/`/`.hg/`/`/admin/` directory listings and the `server-status`/`phpinfo.php` pages) a `text/html` answer is always a catch-all/soft-404 page and never a match, whatever words it contains. 401/403 counts as "blocked (existence not confirmed)" only if the matching baseline (the dot-prefixed one for dot-paths) did *not* get 401/403 too; servers that deny every dot-path therefore produce no finding.
+
+**Excluding subdomains from the consent:** an allowlist entry may list `exclude_hosts = ["shop.example.de", "*.legacy.example.de"]` (e.g. a shop run by a SaaS provider the client cannot consent for). Such names are never contacted (enforced in the scope gate, not just in discovery) and appear in the report as "discovered but not scanned".
+
+Choices made (Benni can override):
+- **`/.git/HEAD` stays on the list** in addition to the 15 paths from the task: it was already probed before Tier 2 and is the most reliable sign of an exposed repository. The old check id `web.sensitive_file` is now `web.exposed_path`; `rank` does not report the old finding as "closed" while the new one still sees the *same path* on the same host name (any port: the old check ran on every web port, the new one on one port per host). A different path on the same host does not keep an old finding open.
+- **`/admin/` only reports an open directory listing.** A login page there is the existing `web.admin_login` check, so it is not reported twice.
+- **One endpoint per host**, not per port: only the first answering web port is probed (443, then 8443, 80, 8080). The same vhost on 80 and 443 usually serves the same files, and the request budget is meant per host. A file that is only exposed on the other port of the same host is not found.
+
 ## Defaults for open questions (Benni can override)
 
 | Question | Choice made | Where to change it |
@@ -105,7 +125,7 @@ Choices made (Benni can override):
 
 ## Sample report
 
-[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-18 after the Reviewer iteration 3 rework, consent recorded in the config, run time 173 s). It is compared with the last Tier 1 scan (2026-12-14); none of the earlier findings has been closed yet. The run goes through one hardened error path for real: `trx.benni.tech:443` is listed as "not fully checked: no TLS handshake on this port (exit code 1)". Raw JSON stays local in `data/`.
+[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-14 with the Tier 1 and Tier 2 checks, consent recorded in the config, run time 247 s). It is compared with the 2026-12-13 scan; none of the earlier findings has been closed yet (the old `web.sensitive_file` finding is carried by `web.exposed_path`). crt.sh did not answer within 45 s during this scan, so the coverage section lists CT discovery as not run instead of reporting zero names. Raw JSON stays local in `data/`.
 
 Hand-verification (curl, DNS with `drill`, TCP banner and a raw SSH `KEXINIT` read, `openssl s_client`):
 

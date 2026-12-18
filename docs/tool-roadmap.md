@@ -44,14 +44,19 @@ Not subprocess wrappers, listed for completeness: `testssl_version` reads the pi
 
 ---
 
-## Tier 2 — queued, decide after first real customer run
+## Tier 2 — implemented (2026-12-14)
 
-Widens the picture without going intrusive. Pick these up when we have calibration data from Tier 1 on at least one real client.
+Widens the picture without going intrusive. Pulled forward by Godfather (BEN-36) ahead of the first real customer run.
 
-- **CT-log subdomain discovery** via `crt.sh` — maps what else of the client's is on the internet before we scan. Passive, no touch on the target.
-- **Common exposed-path wordlist** — generalize the `.git/` catch: `/.env`, `/backup.sql`, `/wp-config.php.bak`, `/admin/`, `/.svn/`, `/server-status`, `/phpinfo.php`. Capped list, no fuzzing.
+| Tool | What it checks | Why |
+| --- | --- | --- |
+| **CT-log subdomain discovery** via `crt.sh` | Every certificate name below the consented domain (wildcards stripped, de-duplicated, names of other domains counted and dropped) | Maps what else of the client's is on the internet before we scan. Passive, no touch on the target |
+| **Common exposed-path wordlist** | Fixed list: `/.git/`, `/.git/HEAD`, `/.git/config`, `/.env`, `/backup.sql`, `/backup.zip`, `/dump.sql`, `/wp-config.php.bak`, `/wp-config.php~`, `/admin/`, `/.svn/`, `/.hg/`, `/server-status`, `/phpinfo.php`, `/.DS_Store`, `/web.config.bak` | Generalizes the `.git/` catch. Capped list, no fuzzing |
 
----
+**Integration contract** (same as Tier 1, plus):
+- crt.sh is a discovery *feed*: its names go through the allowlist like every other discovered name. Names the consent excludes (`exclude_hosts`) or that exceed `max_hosts` are listed in the report as "discovered but not scanned", never silently scanned or silently dropped.
+- crt.sh timeouts and 5xx answers do not fail the run; the report says "not run".
+- Exposed paths: one HEAD per path, one GET (≤ 2 KiB, not stored) only after a 200, two baseline HEADs per host (plain and dot-prefixed), hard cap of 34 requests per host (was 33 before the 2026-12-14 rework). 401/403 is "blocked, existence not confirmed" (low, likely) unless the host answers 401/403 for the matching missing-path baseline too.
 
 ## Tier 3 — later, with care
 
@@ -77,5 +82,7 @@ Tools the product does **not** use and will not acquire without an explicit scop
 - **2026-12-13** — Initial roadmap. Tier 1 approved by Benni. Tiers 2–3 documented for future decisions.
 - **2026-12-13** — Tier 1 implemented (PR #1, `988ce0c`). Departures from the plan: the headers probe reuses `GET /` instead of `curl HEAD`; testssl.sh does not report HSTS (headers probe) or certificate validity/expiry (in-process handshake).
 - **2026-12-14** — Tier 1 rework after Reviewer iteration 1 (BEN-35/BEN-38): testssl.sh output missing any requested section (`-p`, `-s`, `-S`) is "incomplete output" with the exit code, not a pass; "no TLS" only on testssl's explicit message or six-of-six "not offered"; DNS hygiene tells "lookup failed" from "no record" and drops findings that rest on a failed lookup; tool errors are stable codes rendered in DE/EN (no raw tool text or exception names); wrapper-level tests with fake binaries; `use_testssl = false` reported as "turned off", testssl.sh version only listed after a successful run; ssh-audit described as "a few connections".
+- **2026-12-14** — Tier 2 (CT-log discovery via crt.sh, common exposed-path wordlist) implemented (BEN-36). `/.git/HEAD` kept on the list from the earlier `.git/` check. Tier 3 and out-of-scope unchanged.
+- **2026-12-14** — Tier 2 rework after Reviewer iteration 1 (BEN-37 → BEN-39): crt.sh and path-probe errors are stable codes translated in the report (no English in the German report); truncated/empty crt.sh answers are "not run" instead of a crash or "0 names"; failed DNS lookups are "not scanned (DNS lookup failed)" instead of "stale"; HTML catch-all pages never match file signatures; paths without a usable answer (none/429/5xx) are reported as "partially checked" or "not run", never as a clean pass; a second, dot-prefixed baseline (request cap 33 → 34) and softer wording for 401/403 ("existence not confirmed"); the configured cap can only lower the hard cap; the `web.sensitive_file` successor match is per host and path. Scope unchanged.
 - **2026-12-18** — Tier 1 rework after Reviewer iteration 2 (BEN-40/BEN-52): N1 – testssl.sh accepts exit 0 (and 1 only with every section complete); any other exit code is `tool_error` with the exit code, no findings drawn; each section is checked against an expected id set (`incomplete_section` for partial sections) and the report shows per-section state. N2 – ssh-audit rc=1 is `connection_error`, other non-accepted codes `tool_error`. Sweep: audited every `subprocess.run` caller for "non-zero exit treated as a clean result"; subfinder had the same bug (exit code ignored, every exception read as "0 names") and now has a policy plus a report coverage row. The report wording changes from "not run" to "not fully checked". New "Exit code handling — audit" section above.
 - **2026-12-18** — Tier 1 rework after Reviewer iteration 3 (BEN-53/BEN-60): F1 – a testssl.sh section counts as complete only if every expected id is present **and** each row carries a verdict. Rows with `WARN` severity or "SERVER_ERROR, test inconclusive" / "not supported by local OpenSSL" text make the section `inconclusive`; the run is reported as `inconclusive_section` ("not fully checked: one or more checks were inconclusive") with no findings drawn, never as "complete, 0 findings".

@@ -8,6 +8,7 @@ Third-party lookups (crt.sh, DNS-over-HTTPS, KEV/EPSS/NVD) use `fetch_public`.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 import ssl
@@ -81,9 +82,16 @@ class Prober:
             return ""
 
     def http_get(self, url: str, max_bytes: int = 4096) -> dict | None:
+        return self._http("GET", url, max_bytes)
+
+    def http_head(self, url: str) -> dict | None:
+        """HEAD request (no body); same gate, rate limit and user agent as GET."""
+        return self._http("HEAD", url, 0)
+
+    def _http(self, method: str, url: str, max_bytes: int) -> dict | None:
         host = urllib.parse.urlsplit(url).hostname or ""
         self._gate(host)
-        req = urllib.request.Request(url, headers={"User-Agent": self.ua, "Accept": "*/*"})
+        req = urllib.request.Request(url, method=method, headers={"User-Agent": self.ua, "Accept": "*/*"})
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE  # cert validity is a separate check
@@ -92,12 +100,18 @@ class Prober:
             resp = opener.open(req, timeout=self.http_timeout)
         except urllib.error.HTTPError as e:
             resp = e
-        except (urllib.error.URLError, OSError, ValueError):
-            return None
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+            return None  # incl. BadStatusLine / IncompleteRead: "no answer", never a crash
+        body = b""
+        if max_bytes:
+            try:
+                body = resp.read(max_bytes)
+            except Exception:
+                body = b""
         try:
-            body = resp.read(max_bytes)
+            resp.close()
         except Exception:
-            body = b""
+            pass
         return {"url": url, "status": resp.status if hasattr(resp, "status") else resp.code,
                 "headers": {k.lower(): v for k, v in resp.headers.items()}, "body": body}
 

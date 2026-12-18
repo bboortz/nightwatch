@@ -9,14 +9,17 @@ not a hostname inside the consented domain is dropped and never stored.
 """
 from __future__ import annotations
 
-import json
+import ipaddress
 import re
 import shutil
 import subprocess
 from pathlib import Path
 
-from .config import Config, Consent, host_in_scope
-from .net import dns, fetch_public
+from . import ctlog
+from .config import Config, Consent, host_excluded, host_in_scope, under_domain
+from .net import dns, dns_rcode
+
+RCODE_NOERROR, RCODE_NXDOMAIN = 0, 3
 
 ROOT = Path(__file__).resolve().parent.parent
 COMMON = ("www", "mail", "webmail", "smtp", "imap", "vpn", "remote", "portal", "admin",
@@ -28,17 +31,9 @@ def _subfinder_bin() -> str | None:
     return str(local) if local.exists() else shutil.which("subfinder")
 
 
-def from_crtsh(domain: str, ua: str) -> set[str]:
-    try:
-        raw = fetch_public(f"https://crt.sh/?q=%25.{domain}&output=json", ua, timeout=60)
-        rows = json.loads(raw)
-    except Exception:
-        return set()
-    names = set()
-    for r in rows:
-        for n in str(r.get("name_value", "")).splitlines():
-            names.add(n.strip().lower().lstrip("*."))
-    return names
+def from_crtsh(domain: str, ua: str, timeout: float = 45) -> tuple[set[str], dict]:
+    """CT-log names below `domain` plus a coverage row (see ctlog.query)."""
+    return ctlog.query(domain, ua, timeout=timeout)
 
 
 # subfinder (Go, projectdiscovery) exits 0 on a completed enumeration and 1 via gologger.Fatal on any
@@ -78,42 +73,72 @@ def subfinder_version(exe: str) -> str | None:
     return m.group(1) if m else None
 
 
-def discover(cfg: Config, consent: Consent) -> dict:
+def discover(cfg: Config, consent: Consent, crtsh=None, subfinder=None, resolve=None, rcode=None) -> dict:
+    """Passive discovery. `crtsh`, `subfinder`, `resolve`, `rcode` are injectable for tests.
+
+    Every name is either scanned later (`hosts`) or listed in `not_scanned` with a
+    reason – nothing found is silently dropped:
+      not_allowlisted  below the domain but excluded by the allowlist entry (exclude_hosts)
+      host_cap         over the `max_hosts` limit
+      dns_error        no A/AAAA/CNAME came back and the resolver could not confirm that
+                       the name really has none (lookup failed, SERVFAIL, …)
+    Names with a confirmed empty answer (NXDOMAIN, or NOERROR without data) are stale
+    (common in CT logs) and only counted.
+    """
     d = consent.domain
     ua = cfg.user_agent
+    resolve = resolve or (lambda name, rtype: dns(name, rtype, ua))
+    rcode = rcode or (lambda name: dns_rcode(name, ua))
     candidates = {d} | {f"{c}.{d}" for c in COMMON}
-    crt = from_crtsh(d, ua)
-    sf, sf_ver, sf_status = from_subfinder(d)
+    crt, crt_status = (crtsh or (lambda dom: from_crtsh(dom, ua, float(cfg.rate.get("crtsh_timeout", 45)))))(d)
+    sf, sf_ver, sf_status = (subfinder or from_subfinder)(d)
     candidates |= crt | sf
-    # minimise: keep only syntactically plain hostnames inside scope
-    candidates = {h for h in candidates if "@" not in h and " " not in h and host_in_scope(consent, h)}
+    # minimise: keep only syntactically plain hostnames below the consented domain
+    candidates = {h for h in candidates if "@" not in h and " " not in h and under_domain(consent, h)}
 
-    hosts, cname_only = [], []
+    def source(h):
+        return "ct" if h in crt else ("subfinder" if h in sf else "dns")
+
+    not_scanned = [{"host": h, "source": source(h), "reason": "not_allowlisted"}
+                   for h in sorted(candidates) if host_excluded(consent, h)]
+    candidates = {h for h in candidates if host_in_scope(consent, h)}
+
+    hosts, cname_only, stale = [], [], 0
     for h in sorted(candidates, key=lambda x: (x != d, x.count("."), x)):
-        a = dns(h, "A", ua)
-        aaaa = dns(h, "AAAA", ua)
+        a = resolve(h, "A")
+        aaaa = resolve(h, "AAAA")
         if not a and not aaaa:
-            cname = dns(h, "CNAME", ua)
+            cname = resolve(h, "CNAME")
             if cname:  # name exists but points nowhere usable: dangling-CNAME candidate
                 cname_only.append({"host": h, "cname": cname})
+                continue
+            # an empty list is also what a failed lookup looks like: only a real
+            # NXDOMAIN / NOERROR answer makes the name stale
+            if rcode(h) in (RCODE_NOERROR, RCODE_NXDOMAIN):
+                stale += h in crt
+            else:
+                not_scanned.append({"host": h, "source": source(h), "reason": "dns_error"})
             continue
-        hosts.append({"host": h, "a": a, "aaaa": aaaa, "cname": dns(h, "CNAME", ua),
-                      "source": "ct" if h in crt else ("subfinder" if h in sf else "dns")})
+        hosts.append({"host": h, "a": a, "aaaa": aaaa, "cname": resolve(h, "CNAME"), "source": source(h)})
     for net_ in consent.ip_ranges:  # explicitly consented extra ranges (small only)
-        import ipaddress
         n = ipaddress.ip_network(net_, strict=False)
         if n.num_addresses <= 16:
             for ip in n.hosts() if n.num_addresses > 1 else [n.network_address]:
                 hosts.append({"host": str(ip), "a": [str(ip)], "aaaa": [], "cname": [], "source": "consent"})
 
     max_hosts = int(cfg.rate["max_hosts"])
+    not_scanned += [{"host": h["host"], "source": h["source"], "reason": "host_cap"} for h in hosts[max_hosts:]]
+    if "error" not in crt_status:
+        crt_status["stale"] = stale
     return {
         "domain": d,
-        "dns": {"mx": dns(d, "MX", ua), "txt": dns(d, "TXT", ua), "caa": dns(d, "CAA", ua),
-                "dmarc": dns(f"_dmarc.{d}", "TXT", ua)},
+        "dns": {"mx": resolve(d, "MX"), "txt": resolve(d, "TXT"), "caa": resolve(d, "CAA"),
+                "dmarc": resolve(f"_dmarc.{d}", "TXT")},
         "hosts": hosts[:max_hosts],
         "cname_only": cname_only,
         "hosts_truncated": max(0, len(hosts) - max_hosts),
+        "not_scanned": not_scanned,
         "sources": {"crt.sh": len(crt), "subfinder": len(sf), "subfinder_version": sf_ver,
                     "subfinder_status": sf_status},
+        "coverage": {"crt.sh": [crt_status]},
     }

@@ -1,8 +1,9 @@
 """Stage 2 – light, non-intrusive scan of discovered assets.
 
 Only TCP connects, reading what a service volunteers on connect, TLS
-handshakes, a handful of harmless GET requests, and the Tier 1 tools in
-nightwatch/checks (testssl.sh, ssh-audit, header probe, DNS hygiene). No payloads, no logins,
+handshakes, a handful of harmless GET requests, the Tier 1 tools in
+nightwatch/checks (testssl.sh, ssh-audit, header probe, DNS hygiene) and the
+Tier 2 exposed-path probe (fixed list of 16 paths, capped per host). No payloads, no logins,
 no brute force, no fuzzing. Every probe goes through net.Prober (scope gate,
 rate limit, scanner user agent).
 """
@@ -17,6 +18,7 @@ from .config import Config, Consent, ip_probe_allowed
 from .model import CONFIRMED, LIKELY, Finding
 from .net import Prober
 from .checks.dns_hygiene import DohResolver, check_dns, mail_findings
+from .checks.exposed_paths import DEFAULT_MAX_REQUESTS as EXPOSED_MAX, probe_exposed_paths
 from .checks.headers import header_findings
 from .checks.ssh import PINNED as SSH_AUDIT_PINNED, run_ssh_audit
 from .checks.tls import run_testssl, testssl_version
@@ -55,11 +57,6 @@ PORTS_EN = {
     27017: ("MongoDB", "Database/firewall admin"),
 }
 BANNER_PORTS = {21, 22, 25}
-SENSITIVE_PATHS = {
-    "/.git/HEAD": (re.compile(rb"^ref: refs/"), "Git-Repository"),
-    "/.env": (re.compile(rb"(?m)^[A-Z_]{3,}=\S"), "Umgebungsdatei (.env)"),
-}
-SENSITIVE_EN = {"/.git/HEAD": "Git repository", "/.env": "Environment file (.env)"}
 ADMIN_PATHS = ("/wp-login.php", "/administrator/", "/phpmyadmin/", "/admin/")
 
 
@@ -170,31 +167,6 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
     if prod:
         info["product"] = prod
 
-    for path, (rx, label) in SENSITIVE_PATHS.items():
-        rr = p.http_get(base + path, max_bytes=512)
-        if rr and rr["status"] == 200 and rx.search(rr["body"]):
-            out.append(Finding(
-                check="web.sensitive_file", area="web", severity="high", confidence=CONFIRMED,
-                title=f"{label} ist öffentlich abrufbar", asset=f"{host}:{port}",
-                evidence=f"GET {base}{path} -> HTTP 200, Inhalt entspricht einer {label} (Inhalt nicht gespeichert).",
-                why="Solche Dateien enthalten oft Passwörter, Schlüssel oder den Quellcode der Seite.",
-                fix_summary=f"Zugriff auf {path} sperren und enthaltene Zugangsdaten austauschen.",
-                fix_steps=[f"Datei bzw. Verzeichnis {path} vom Webserver entfernen oder per Konfiguration sperren.",
-                           "Alle darin enthaltenen Passwörter und Schlüssel als kompromittiert behandeln und ändern.",
-                           "Deployment so umstellen, dass solche Dateien nicht mehr auf den Server gelangen."],
-                owner_hint="Webagentur / Entwickler",
-                verify=f"`curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` liefert 403 oder 404.",
-                i18n={"en": dict(
-                    title=f"{SENSITIVE_EN[path]} is publicly downloadable",
-                    evidence=f"GET {base}{path} -> HTTP 200, content matches a {SENSITIVE_EN[path].lower()} (content not stored).",
-                    why="Such files often contain passwords, keys or the site's source code.",
-                    fix_summary=f"Block access to {path} and replace any credentials it contains.",
-                    fix_steps=[f"Remove the file or directory {path} from the web server, or block it in the configuration.",
-                               "Treat every password and key in it as compromised and change them.",
-                               "Change the deployment so such files no longer reach the server."],
-                    owner_hint="Web agency / developer",
-                    verify=f"`curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` returns 403 or 404.")}))
-
     for path in ADMIN_PATHS:
         rr = p.http_get(base + path, max_bytes=2048)
         if rr and rr["status"] == 200 and re.search(rb"(?i)<input[^>]+type=.?password", rr["body"]):
@@ -279,13 +251,19 @@ def scan_mail(cfg: Config | None, disc: dict) -> list[Finding]:
     return mail_findings(disc["domain"], dn.get("mx", []), dn.get("txt", []), dn.get("dmarc", []))
 
 
+def path_cap(cfg: Config) -> int:
+    """Exposed-path request cap per host: the config can only lower the hard cap, never raise it."""
+    return min(int(cfg.rate.get("exposed_paths_max_requests", EXPOSED_MAX)), EXPOSED_MAX)
+
+
 def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
     p = Prober(cfg, consent)
     findings: list[Finding] = []
     services: list[dict] = []
     seen_ip: dict[str, list[dict]] = {}
     skipped: list[dict] = []
-    coverage: dict[str, list[dict]] = {"testssl.sh": [], "ssh-audit": [], "headers": [], "dns": []}
+    coverage: dict[str, list[dict]] = {"testssl.sh": [], "ssh-audit": [], "headers": [], "dns": [],
+                                       "exposed-paths": []}
     sf = (disc.get("sources") or {}).get("subfinder_status")
     if sf:
         coverage["subfinder"] = [sf]
@@ -313,10 +291,13 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
                     findings += f
                     coverage["ssh-audit"].append(st)
         open_ports = {o["port"] for o in seen_ip[ip]}
+        web_ok: dict[int, str] = {}
         for port, scheme in ((80, "http"), (443, "https"), (8080, "http"), (8443, "https")):
             if port in open_ports:
                 f, info = scan_web(p, host, scheme, port)
                 findings += f
+                if info:
+                    web_ok[port] = scheme
                 if scheme == "https":
                     coverage["headers"].append({"target": f"{host}:{port}", "tool": "headers",
                                                 "findings": sum(x.check.startswith("web.headers") for x in f)}
@@ -327,6 +308,14 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
                     services.append({"host": host, "ip": ip, "port": port, "service": "Webserver",
                                      "owner_hint": "Webhoster", "owner_hint_en": "Web host",
                                      "banner": info.get("server", ""), "product": info["product"]})
+        # Tier 2 exposed-path probe: once per host, on its first answering web endpoint
+        # (HTTPS preferred), so the request budget is per host, not per port.
+        for port in (443, 8443, 80, 8080):
+            if port in web_ok:
+                f, st = probe_exposed_paths(p, host, web_ok[port], port, path_cap(cfg))
+                findings += f
+                coverage["exposed-paths"].append(st)
+                break
         for port in (443, 8443):
             if port in open_ports:
                 f, _ = scan_tls(p, host, ip, port)

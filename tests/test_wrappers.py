@@ -416,7 +416,10 @@ class ScanWiringTest(unittest.TestCase):
 
 CODES = ("not_installed", "disabled", "missing_deps", "timeout", "tool_failed", "no_output", "invalid_output",
          "incomplete_output", "incomplete_section", "tool_error", "connection_error", "tool_fatal", "no_tls",
-         "no_ssh", "dns_lookup_failed", "inconclusive_section")
+         "no_ssh", "dns_lookup_failed", "inconclusive_section",
+         # Tier 2 (ctlog.query, probe_exposed_paths)
+         "http_5xx", "http_4xx", "unreachable", "invalid_response_empty", "invalid_response_truncated",
+         "invalid_response_not_json", "invalid_response_not_list", "connect_failed", "paths_unanswered")
 ENGLISH_LEAKS = ("no TLS", "no SSH", "not installed", "missing", "incomplete", "timed out", "lookup",
                  "TimeoutExpired", "JSONDecodeError", "OSError", "ValueError", "exit code", "target(s)",
                  "finding(s)", "best effort")
