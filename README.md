@@ -125,7 +125,7 @@ Choices made (Benni can override):
 
 ## Sample report
 
-[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-14 with the Tier 1 and Tier 2 checks, consent recorded in the config, run time 247 s). It is compared with the 2026-12-13 scan; none of the earlier findings has been closed yet (the old `web.sensitive_file` finding is carried by `web.exposed_path`). crt.sh did not answer within 45 s during this scan, so the coverage section lists CT discovery as not run instead of reporting zero names. Raw JSON stays local in `data/`.
+[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-18 with the Tier 1 and Tier 2 checks after the Reviewer iteration 3 rework of both, consent recorded in the config, run time 232 s). It is compared with the earlier scans; none of the earlier findings has been closed yet (the old `web.sensitive_file` finding is carried by `web.exposed_path`). crt.sh answered this time: 14 names under the domain, 9 of them without a DNS record. The run goes through one hardened error path for real: `trx.benni.tech:443` is listed as "not fully checked: no TLS handshake on this port (exit code 1)". Raw JSON stays local in `data/`.
 
 Hand-verification (curl, DNS with `drill`, TCP banner and a raw SSH `KEXINIT` read, `openssl s_client`):
 
