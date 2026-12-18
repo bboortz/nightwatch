@@ -5,7 +5,12 @@ Requests: per web host, on the endpoint the exposed-path probe also uses (HTTPS 
 (legacy location). At most two requests per host, 8 KiB each, through net.Prober.
 
 A file only counts if it answers 200 with `text/plain` – a soft-404 HTML page with
-status 200 is "missing", not "present".
+status 200 is "missing", not "present". The other answers:
+  * 3xx         -> "redirected": RFC 9116 §3 allows serving the file via redirect; the target is
+                   not followed (non-intrusive) and no finding is raised.
+  * 5xx / 429 / no answer -> "can't tell": a broken upstream is no evidence of absence. If no path
+                   gives a usable answer the coverage row carries an error, never a finding.
+  * anything else (404, 403, HTML 200, …) on both paths -> missing.
 """
 from __future__ import annotations
 
@@ -50,17 +55,30 @@ def valid_file(r: dict | None) -> bool:
     return ctype.startswith("text/plain")
 
 
-def fetch(prober, base: str) -> tuple[dict | None, str | None, str | None]:
-    """-> (parsed fields or None, URL it was found at, error code or None)."""
-    answered = False
+REDIRECTED = {"_redirected": []}  # marker: the file is delegated via redirect, contents not checked
+
+
+def unusable(r: dict | None) -> bool:
+    return r is None or r["status"] == 429 or r["status"] >= 500
+
+
+def fetch(prober, base: str) -> tuple[dict | None, str | None, dict | None]:
+    """-> (parsed fields | REDIRECTED | None (= missing), URL, error row extras or None)."""
+    bad: list[dict | None] = []
     for path in PATHS:
         r = prober.http_get(base + path, max_bytes=MAX_BYTES)
-        if r is None:
-            continue
-        answered = True
         if valid_file(r):
             return parse_security_txt(r["body"].decode("utf-8", "replace")), base + path, None
-    return None, None, None if answered else "unreachable"
+        if r is not None and 300 <= r["status"] < 400:
+            return REDIRECTED, (r["headers"] or {}).get("location", ""), None
+        if unusable(r):
+            bad.append(r)
+    if len(bad) == len(PATHS):  # no path gave an answer that proves absence
+        last = next((x for x in reversed(bad) if x is not None), None)
+        if last is None:
+            return None, None, {"error": "unreachable"}
+        return None, None, {"error": "http_5xx" if last["status"] >= 500 else "http_4xx", "http_status": last["status"]}
+    return None, None, None
 
 
 def evaluate(domain: str, results: dict[str, dict | None], urls: dict[str, str],
@@ -70,12 +88,11 @@ def evaluate(domain: str, results: dict[str, dict | None], urls: dict[str, str],
     out = []
     missing = sorted(h for h, v in results.items() if v is None)
     present = {h: v for h, v in results.items() if v is not None}
-    if missing:
-        hosts = ", ".join(missing)
+    for host in missing:  # one ticket per host: the asset must be the host that lacks the file
         out.append(finding(
-            "nw.security_txt_missing", "web", "medium", domain if len(missing) > 1 else missing[0],
+            "nw.security_txt_missing", "web", "medium", host,
             de=dict(title="Keine security.txt – Sicherheitsforscher finden keinen Meldeweg",
-                    evidence=f"GET {PATHS[0]} und {PATHS[1]} ohne gültige Datei (200, text/plain) auf: {hosts}",
+                    evidence=f"GET {PATHS[0]} und {PATHS[1]} ohne gültige Datei (200, text/plain) auf {host}",
                     why="Wer eine Schwachstelle findet, weiß nicht, wem er sie melden soll – Hinweise gehen verloren "
                         "oder landen öffentlich.",
                     fix_summary="Datei /.well-known/security.txt mit Kontakt und Ablaufdatum veröffentlichen (RFC 9116).",
@@ -83,16 +100,16 @@ def evaluate(domain: str, results: dict[str, dict | None], urls: dict[str, str],
                                "und `Expires: <Datum in max. 1 Jahr>`.",
                                "Optional `Preferred-Languages: de, en` und `Canonical: https://…/.well-known/security.txt` ergänzen.",
                                "Als `text/plain` ausliefern und das Ablaufdatum im Kalender vormerken."],
-                    verify=f"`curl -s https://{missing[0]}/.well-known/security.txt` zeigt eine `Contact:`-Zeile."),
+                    verify=f"`curl -s https://{host}/.well-known/security.txt` zeigt eine `Contact:`-Zeile."),
             en=dict(title="No security.txt – security researchers find no way to report",
-                    evidence=f"GET {PATHS[0]} and {PATHS[1]} without a valid file (200, text/plain) on: {hosts}",
+                    evidence=f"GET {PATHS[0]} and {PATHS[1]} without a valid file (200, text/plain) on {host}",
                     why="Someone who finds a vulnerability does not know whom to tell – reports get lost or go public.",
                     fix_summary="Publish /.well-known/security.txt with a contact and an expiry date (RFC 9116).",
                     fix_steps=["Create `/.well-known/security.txt` with at least `Contact: mailto:security@…` "
                                "and `Expires: <date at most 1 year ahead>`.",
                                "Optionally add `Preferred-Languages: de, en` and `Canonical: https://…/.well-known/security.txt`.",
                                "Serve it as `text/plain` and put the expiry date in the calendar."],
-                    verify=f"`curl -s https://{missing[0]}/.well-known/security.txt` shows a `Contact:` line.")))
+                    verify=f"`curl -s https://{host}/.well-known/security.txt` shows a `Contact:` line.")))
     for host, fields in sorted(present.items()):
         url = urls.get(host, host)
         exp = [parse_expires(v) for v in fields.get("expires", [])]
@@ -157,7 +174,10 @@ def run_security_txt(prober, domain: str, endpoints: dict[str, str]) -> tuple[li
     for host, base in endpoints.items():
         fields, url, err = fetch(prober, base)
         if err:
-            rows.append(status(TOOL, host, error=err))
+            rows.append(status(TOOL, host, **err))
+            continue
+        if fields is REDIRECTED:
+            rows.append(status(TOOL, host, 0, present="redirect", redirect=url))
             continue
         results[host] = fields
         if url:
@@ -167,6 +187,4 @@ def run_security_txt(prober, domain: str, endpoints: dict[str, str]) -> tuple[li
     for r in rows:
         if "findings" in r:
             r["findings"] = sum(1 for f in out if f.asset == r["target"])
-    if rows and out and any(f.asset == domain for f in out):
-        rows[0]["findings"] += sum(1 for f in out if f.asset == domain and f.asset not in {r["target"] for r in rows})
     return out, rows

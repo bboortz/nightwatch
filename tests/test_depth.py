@@ -131,6 +131,33 @@ class SecurityTxtTest(unittest.TestCase):
         self.assertEqual(checks_of(out), ["nw.security_txt_no_canonical"] * 2)
         self.assertTrue(all(x.severity == "low" for x in out))
 
+    def test_missing_finding_names_the_host_that_lacks_the_file(self):
+        p = FakeProber({"https://example.de/.well-known/security.txt": resp(200, {"Content-Type": "text/plain"}, GOOD_SECTXT)},
+                       resp(404))
+        out, rows = security_txt.run_security_txt(p, "example.de", {"example.de": "https://example.de",
+                                                                    "www.example.de": "https://www.example.de",
+                                                                    "trx.example.de": "https://trx.example.de"})
+        self.assertEqual(sorted(f.asset for f in out), ["trx.example.de", "www.example.de"])
+        self.assertEqual({r["target"]: r["findings"] for r in rows},
+                         {"example.de": 0, "www.example.de": 1, "trx.example.de": 1})
+
+    def test_redirect_is_delegation_not_missing(self):
+        p = FakeProber(default=resp(301, {"Location": "https://example.de/.well-known/security.txt"}))
+        out, rows = security_txt.run_security_txt(p, "example.de", {"www.example.de": "https://www.example.de"})
+        self.assertEqual(out, [])
+        self.assertEqual((rows[0]["present"], rows[0]["redirect"]), ("redirect", "https://example.de/.well-known/security.txt"))
+        self.assertEqual(len(p.sent), 1)  # redirect target not followed
+
+    def test_broken_upstream_is_not_evidence_of_absence(self):
+        out, rows = security_txt.run_security_txt(FakeProber(default=resp(502)), "example.de",
+                                                  {"trx.example.de": "http://trx.example.de"})
+        self.assertEqual(out, [])
+        self.assertEqual((rows[0]["error"], rows[0]["http_status"]), ("http_5xx", 502))
+        # one usable "not found" answer is enough
+        p = FakeProber({"https://h.example.de/.well-known/security.txt": resp(404)}, resp(503))
+        out, _ = security_txt.run_security_txt(p, "example.de", {"h.example.de": "https://h.example.de"})
+        self.assertEqual(checks_of(out), ["nw.security_txt_missing"])
+
     def test_unreachable_is_a_status_not_a_pass(self):
         out, rows = security_txt.run_security_txt(FakeProber(), "example.de", {"example.de": "https://example.de"})
         self.assertEqual(out, [])
@@ -142,6 +169,7 @@ class SecurityTxtTest(unittest.TestCase):
         out = security_txt.evaluate("example.de", {"example.de": f, "a.example.de": None, "b.example.de": f}, {},
                                     now=self.NOW)
         self.assertEqual(len(set(checks_of(out))), 4)
+        self.assertEqual([x.asset for x in out if x.check == "nw.security_txt_missing"], ["a.example.de"])
         assert_bilingual(self, out)
 
 

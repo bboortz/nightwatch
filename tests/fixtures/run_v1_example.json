@@ -827,14 +827,14 @@
     },
     {
       "method": "GET",
-      "url": "https://benni.tech/nightwatch-89d10405d945-404",
+      "url": "https://benni.tech/nightwatch-68d5fe2c90c5-404",
       "status": 404,
       "bytes": 9,
       "ms": 0
     },
     {
       "method": "GET",
-      "url": "https://benni.tech/.nightwatch-89d10405d945",
+      "url": "https://benni.tech/.nightwatch-68d5fe2c90c5",
       "status": 404,
       "bytes": 9,
       "ms": 0
