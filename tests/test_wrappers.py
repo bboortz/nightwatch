@@ -160,6 +160,23 @@ class RunTestsslTest(ToolCase):
         self.assertNotIn("findings", st)
         self.assertEqual(st["sections"]["protocols"], "inconclusive")
 
+    # --- Reviewer iteration 4, F6: dual certificate, inconclusive row on cert #1 --------------
+    def test_f6_dual_cert_inconclusive_on_cert_1_is_not_hidden_by_clean_cert_2(self):
+        rows = []
+        for r in clean_rows():
+            if r["id"].split(" ")[0] == "cert_keySize":
+                rows.append({**r, "id": "cert_keySize <hostCert#1>", "severity": "WARN",
+                             "finding": "test inconclusive"})
+                rows.append({**r, "id": "cert_keySize <hostCert#2>"})
+            else:
+                rows.append(r)
+        self.assertEqual(tls.section_states(rows)["server_defaults"], "inconclusive")
+        self.assertEqual(tls.parse_testssl(rows, HOST, 443), ([], "inconclusive_section"))
+        f, st = self.run_fake(rows, rc=0)
+        self.assertEqual((f, st["error"]), ([], "inconclusive_section"))
+        self.assertNotIn("findings", st)
+        self.assertEqual(st["sections"]["server_defaults"], "inconclusive")
+
     def test_full_sections_with_error_exit_is_still_tool_error(self):  # sections present, exit says error
         for rc in (2, 50, 242, 246, 255):
             f, st = self.run_fake(clean_rows(), rc=rc)
