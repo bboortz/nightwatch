@@ -19,7 +19,6 @@ from . import ctlog
 from .config import Config, Consent, host_excluded, host_in_scope, under_domain
 from .net import RCODE_NOERROR, RCODE_NXDOMAIN, dns, dns_rcode
 
-
 ROOT = Path(__file__).resolve().parent.parent
 COMMON = ("www", "mail", "webmail", "smtp", "imap", "vpn", "remote", "portal", "admin",
           "cloud", "owa", "autodiscover", "ftp", "git", "dev", "test", "staging", "shop")
@@ -56,7 +55,7 @@ def from_subfinder(domain: str) -> tuple[set[str], str | None, dict]:
         return set(), None, {**status, "error": "tool_failed"}
     if p.returncode not in SUBFINDER_ACCEPTED_EXIT:
         return set(), None, {**status, "error": "tool_error", "exit_code": p.returncode}
-    names = {l.strip().lower() for l in p.stdout.splitlines() if l.strip()}
+    names = {ln.strip().lower() for ln in p.stdout.splitlines() if ln.strip()}
     return names, subfinder_version(exe), {**status, "findings": 0, "names": len(names)}
 
 

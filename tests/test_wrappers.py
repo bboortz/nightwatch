@@ -13,7 +13,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from nightwatch import discover as discover_mod, net, scan as scan_mod
+from nightwatch import discover as discover_mod
+from nightwatch import net
+from nightwatch import scan as scan_mod
 from nightwatch.checks import dns_hygiene, ssh, tls
 from nightwatch.config import Consent, load_config
 from nightwatch.net import Prober
@@ -390,8 +392,10 @@ class ScanWiringTest(unittest.TestCase):
         d["hosts"] = [{"host": HOST, "a": [IP], "aaaa": []}]
         ports = [{"port": 22, "banner": "SSH-2.0-OpenSSH_9.6"}, {"port": 443, "banner": ""},
                  {"port": 8443, "banner": ""}, {"port": 2222, "banner": "SSH-2.0-dropbear"}]
-        ssl_st = lambda p, c, h, ip, port: ([], {"target": f"{h}:{port}", "tool": "testssl.sh", "error": "incomplete_output"})
-        ssh_st = lambda p, h, ip, port: ([], {"target": f"{h}:{port}", "tool": "ssh-audit", "findings": 0})
+        def ssl_st(p, c, h, ip, port):
+            return ([], {"target": f"{h}:{port}", "tool": "testssl.sh", "error": "incomplete_output"})
+        def ssh_st(p, h, ip, port):
+            return ([], {"target": f"{h}:{port}", "tool": "ssh-audit", "findings": 0})
         with mock.patch.object(scan_mod, "scan_ports", return_value=ports), \
                 mock.patch.object(scan_mod, "scan_web", return_value=([], {})), \
                 mock.patch.object(scan_mod, "scan_tls", return_value=([], {})), \

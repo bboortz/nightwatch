@@ -915,8 +915,9 @@ class NoerrorWithDataTest(unittest.TestCase):
     """N2: NOERROR with A/AAAA/CNAME records is not "stale"."""
 
     def doh(self, table):
-        from nightwatch import net
         from unittest import mock
+
+        from nightwatch import net
         return mock.patch.object(net, "_doh", side_effect=lambda n, t, ua: table.get((n, t), {"Status": 3}))
 
     def test_rcode_is_only_reported_for_an_empty_answer(self):
@@ -967,7 +968,7 @@ class CtlogInternalErrorTest(unittest.TestCase):
     def test_expected_failures_keep_their_codes_without_traceback(self):
         for exc, code in ((urllib.error.URLError(ConnectionRefusedError()), "unreachable"),
                           (ConnectionResetError(), "unreachable"), (OSError("x"), "unreachable"),
-                          (socket.timeout(), "timeout"), (http.client.IncompleteRead(b""), "invalid_response_truncated"),
+                          (TimeoutError(), "timeout"), (http.client.IncompleteRead(b""), "invalid_response_truncated"),
                           (http.client.RemoteDisconnected(), "unreachable"),
                           (http.client.BadStatusLine("x"), "unreachable")):
             _, st, err = self.run_q(exc)
@@ -993,6 +994,7 @@ class DohTruncatedTest(unittest.TestCase):
 
     def test_incomplete_read_in_json_load(self):
         from unittest import mock
+
         from nightwatch import net
 
         class Resp:
@@ -1014,6 +1016,7 @@ class DohTruncatedTest(unittest.TestCase):
 
     def test_other_http_exception_is_classified(self):
         from unittest import mock
+
         from nightwatch import net
         with mock.patch.object(net.urllib.request, "urlopen", side_effect=http.client.RemoteDisconnected("x")):
             self.assertEqual(net._doh("x.example.de", "A", "ua"), {"error": "invalid_response_truncated"})
@@ -1021,6 +1024,7 @@ class DohTruncatedTest(unittest.TestCase):
     def test_truncated_doh_from_a_real_socket_does_not_take_discovery_down(self):
         """Local server announces 200 bytes of JSON and closes after 12: urllib raises IncompleteRead in json.load."""
         from unittest import mock
+
         from nightwatch import net
 
         class Short(BaseHTTPRequestHandler):
