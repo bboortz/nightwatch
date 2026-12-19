@@ -13,7 +13,7 @@ A throwaway prototype: **one command turns one allowlisted domain into an HTML r
 - **Rate-limited** (`[rate].requests_per_second`, default 2/s), and every request sends a **scanner user agent with a contact address** (`[scanner]`). The config will not load unless the user agent contains the contact address.
 - **"likely" label.** Every CVE match based on a version banner is marked `likely`, never `confirmed`.
 - **Data protection.** Results stay local in `data/` (git-ignored). `python -m nightwatch delete <domain>` deletes all stored results for a domain.
-- **Consent.** The draft template is in [`docs/einwilligung-vorlage.md`](einwilligung-vorlage.md). **It has not been reviewed by a lawyer**, and that review is Benni's step before any use with a third party.
+- **Consent.** The draft template is in [`SCOPE_TEMPLATE_DE.md`](../SCOPE_TEMPLATE_DE.md). **It has not been reviewed by a lawyer**, and that review is Benni's step before any use with a third party.
 
 ## Running from a clean machine
 

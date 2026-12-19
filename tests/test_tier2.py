@@ -508,7 +508,7 @@ class Tier2RenderTest(unittest.TestCase):
         self.assertEqual(en.count('class="ticket"'), de.count('class="ticket"'))
 
 
-# ------------------------------------------------------------------ Reviewer iteration 1 (BEN-37) regressions
+# ------------------------------------------------------------------ Reviewer iteration 1 regressions
 
 # English words / Python class names that must never appear in a German report. Tool and
 # protocol names (crt.sh, HTTP, JSON, HEAD/GET) are not English prose and are allowed.

@@ -1,0 +1,19 @@
+# Categories for GitHub's auto-generated release notes. They follow the CHANGELOG sections.
+# Label PRs with one of the labels below; unlabelled PRs land in "Other changes".
+changelog:
+  exclude:
+    labels: [skip-changelog]
+    authors: [dependabot]
+  categories:
+    - title: Added
+      labels: [new-check, enhancement, feature]
+    - title: Fixed
+      labels: [bug, fix]
+    - title: Security
+      labels: [security]
+    - title: Documentation
+      labels: [documentation, docs]
+    - title: Known limits
+      labels: [known-limit]
+    - title: Other changes
+      labels: ["*"]
