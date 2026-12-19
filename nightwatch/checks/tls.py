@@ -93,13 +93,20 @@ def _inconclusive(row: dict) -> bool:
 
 def section_states(rows) -> dict[str, str]:
     """Per requested section: "complete" (every expected id, each with a verdict), "inconclusive"
-    (every id present, but at least one row without a verdict), "incomplete" (some ids) or "missing" (none)."""
+    (every id present, but at least one row without a verdict), "incomplete" (some ids) or "missing" (none).
+
+    The verdict check runs on every row whose base id is expected, not only the last row per id:
+    testssl suffixes per-certificate ids with " <hostCert#n>", so a dual-certificate (RSA+ECDSA)
+    host has several rows per id, and an inconclusive row on certificate #1 must not be hidden."""
     by_id = _by_id(rows) if isinstance(rows, list) else {}
+    dict_rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
     out = {}
     for name, ids in EXPECTED_IDS.items():
         n = sum(i in by_id for i in ids)
         if n == len(ids):
-            out[name] = "inconclusive" if any(_inconclusive(by_id[i]) for i in ids) else "complete"
+            wanted = set(ids)
+            section_rows = [r for r in dict_rows if str(r.get("id", "")).split(" ")[0] in wanted]
+            out[name] = "inconclusive" if any(_inconclusive(r) for r in section_rows) else "complete"
         else:
             out[name] = "incomplete" if n else "missing"
     return out
