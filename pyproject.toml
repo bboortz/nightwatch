@@ -42,6 +42,9 @@ Security = "https://github.com/bboortz/nightwatch/security/policy"
 [tool.setuptools]
 packages = ["nightwatch", "nightwatch.checks"]
 
+[tool.setuptools.package-data]
+nightwatch = ["standards.json"]
+
 [tool.setuptools.dynamic]
 version = { attr = "nightwatch.__version__" }
 

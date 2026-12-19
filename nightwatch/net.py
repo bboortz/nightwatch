@@ -19,6 +19,9 @@ import urllib.parse
 import urllib.request
 
 from .config import Config, Consent, require_in_scope
+from .redact import redact_headers, redact_url
+
+REQUEST_LOG_MAX = 2000  # entries kept in run["requests_log"]; the count stays exact beyond that
 
 
 class RateLimiter:
@@ -50,48 +53,76 @@ class Prober:
         self.http_timeout = float(cfg.rate.get("http_timeout", 8))
         self.port_timeout = float(cfg.rate.get("port_timeout", 2.0))
         self.count = 0
+        self.log: list[dict] = []  # run["requests_log"]: what was actually sent (redacted)
 
     def _gate(self, host: str, ip: str | None = None):
         require_in_scope(self.consent, host, ip)
         self.limiter.wait()
         self.count += 1
 
-    def authorize(self, host: str, ip: str | None = None) -> None:
+    def _record(self, entry: dict, t0: float) -> None:
+        entry["ms"] = round((time.monotonic() - t0) * 1000)
+        if len(self.log) < REQUEST_LOG_MAX:
+            self.log.append(entry)
+
+    def authorize(self, host: str, ip: str | None = None, tool: str = "") -> None:
         """Scope gate + rate limit for an external tool run (testssl.sh, ssh-audit).
 
         Must be called before the subprocess starts; raises NotAllowed otherwise.
         """
         self._gate(host, ip)
+        if len(self.log) < REQUEST_LOG_MAX:
+            self.log.append({"method": "TOOL", "url": f"{tool or 'external tool'} {host}", "status": None,
+                             "bytes": 0, "ms": 0})
 
     def tcp_open(self, host: str, port: int, ip: str | None = None) -> bool:
         self._gate(host, ip)
+        t0 = time.monotonic()
         try:
             with socket.create_connection((ip or host, port), timeout=self.port_timeout):
-                return True
+                ok = True
         except OSError:
-            return False
+            ok = False
+        self._record({"method": "TCP", "url": f"{host}:{port}", "status": "open" if ok else "closed", "bytes": 0}, t0)
+        return ok
 
     def banner(self, host: str, port: int, ip: str | None = None, nbytes: int = 256) -> str:
         """Read what the service volunteers on connect (no payload sent)."""
         self._gate(host, ip)
+        t0 = time.monotonic()
         try:
             with socket.create_connection((ip or host, port), timeout=self.port_timeout) as s:
                 s.settimeout(self.port_timeout)
-                return s.recv(nbytes).decode("latin-1", "replace").strip()
+                out = s.recv(nbytes).decode("latin-1", "replace").strip()
         except OSError:
-            return ""
+            out = ""
+        self._record({"method": "BANNER", "url": f"{host}:{port}", "status": "read" if out else "none",
+                      "bytes": len(out)}, t0)
+        return out
 
-    def http_get(self, url: str, max_bytes: int = 4096) -> dict | None:
-        return self._http("GET", url, max_bytes)
+    def http_get(self, url: str, max_bytes: int = 4096, headers: dict[str, str] | None = None) -> dict | None:
+        return self._http("GET", url, max_bytes, headers)
 
     def http_head(self, url: str) -> dict | None:
         """HEAD request (no body); same gate, rate limit and user agent as GET."""
         return self._http("HEAD", url, 0)
 
-    def _http(self, method: str, url: str, max_bytes: int) -> dict | None:
+    def _http(self, method: str, url: str, max_bytes: int, extra: dict[str, str] | None = None) -> dict | None:
         host = urllib.parse.urlsplit(url).hostname or ""
         self._gate(host)
-        req = urllib.request.Request(url, method=method, headers={"User-Agent": self.ua, "Accept": "*/*"})
+        t0 = time.monotonic()
+        entry: dict = {"method": method, "url": redact_url(url), "status": None, "bytes": 0}
+        if extra:
+            entry["headers"] = redact_headers(extra)
+        r = self._http_send(method, url, max_bytes, extra)
+        if r is not None:
+            entry["status"], entry["bytes"] = r["status"], len(r["body"])
+        self._record(entry, t0)
+        return r
+
+    def _http_send(self, method: str, url: str, max_bytes: int, extra: dict[str, str] | None) -> dict | None:
+        req = urllib.request.Request(url, method=method,
+                                     headers={"User-Agent": self.ua, "Accept": "*/*", **(extra or {})})
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE  # cert validity is a separate check
@@ -113,11 +144,21 @@ class Prober:
         except Exception:
             pass
         return {"url": url, "status": resp.status if hasattr(resp, "status") else resp.code,
-                "headers": {k.lower(): v for k, v in resp.headers.items()}, "body": body}
+                "headers": {k.lower(): v for k, v in resp.headers.items()},
+                # every Set-Cookie line (the dict above keeps only one per name)
+                "set_cookies": list(resp.headers.get_all("Set-Cookie") or []), "body": body}
 
     def tls_cert(self, host: str, port: int = 443, ip: str | None = None) -> dict:
         """Fetch the certificate; report validation errors instead of failing."""
         self._gate(host, ip)
+        t0 = time.monotonic()
+        out = self._tls_cert(host, port, ip)
+        self._record({"method": "TLS", "url": f"{host}:{port}",
+                      "status": {True: "valid", False: "invalid"}.get(out.get("valid"), "no handshake"),
+                      "bytes": 0}, t0)
+        return out
+
+    def _tls_cert(self, host: str, port: int, ip: str | None) -> dict:
         out: dict = {"host": host, "port": port}
         ctx = ssl.create_default_context()
         try:
