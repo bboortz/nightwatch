@@ -1,0 +1,32 @@
+# scope.yml – documentation-friendly view of ONE allowlist entry.
+#
+# nightwatch does NOT read this file for the scope decision. The canonical allowlist is the
+# [[allowlist]] table in config/local.toml (or config/nightwatch.toml). Every key below maps
+# 1:1 to a key of that TOML table; keep both in sync.
+#
+# What this file is for:
+#   * the SARIF anchor (`--sarif-anchor scope.yml`), so GitHub code-scanning alerts point at
+#     the file that names the consent;
+#   * the example GitHub Action, which reads `domain` from here (examples/github-action/);
+#   * a readable record next to the signed SCOPE_TEMPLATE_DE.md / SCOPE_TEMPLATE_EN.md.
+#
+# Equivalent TOML:
+#   [[allowlist]]
+#   domain = "example.de"
+#   granted_by = "Erika Mustermann (Geschäftsführerin)"
+#   granted_on = "2026-12-19"
+#   contact = "it@example.de"
+#   reference = "Einwilligung Example GmbH vom 19.12.2026, Ablage Kunden/Example/einwilligung.pdf"
+#   ip_ranges = ["203.0.113.0/28"]
+#   exclude_hosts = ["shop.example.de", "*.saas.example.de"]
+
+domain: example.de                                   # required
+granted_by: "Erika Mustermann (Geschäftsführerin)"   # required – who signed the consent
+granted_on: "2026-12-19"                             # required – date of signature, YYYY-MM-DD
+contact: it@example.de                               # required – technical contact
+reference: "Einwilligung Example GmbH vom 19.12.2026, Ablage Kunden/Example/einwilligung.pdf"  # required
+ip_ranges:                                           # optional – extra ranges the owner confirms are theirs
+  - 203.0.113.0/28
+exclude_hosts:                                       # optional – subdomains NOT covered by the consent
+  - shop.example.de
+  - "*.saas.example.de"

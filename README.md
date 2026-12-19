@@ -80,7 +80,7 @@ nightwatch delete example.de                      # delete stored results (GDPR)
 
 ## Legal and consent
 
-Only scan domains whose owner has agreed in writing. A one-page consent template is coming as [`SCOPE_TEMPLATE_DE.md`](SCOPE_TEMPLATE_DE.md) / [`SCOPE_TEMPLATE_EN.md`](SCOPE_TEMPLATE_EN.md); until then, the German draft is [`docs/einwilligung-vorlage.md`](docs/einwilligung-vorlage.md). **No lawyer has reviewed the template yet.** Have it checked before you use it with a third party.
+Only scan domains whose owner has agreed in writing. The one-page consent and scope template is [`SCOPE_TEMPLATE_DE.md`](SCOPE_TEMPLATE_DE.md) (authoritative) / [`SCOPE_TEMPLATE_EN.md`](SCOPE_TEMPLATE_EN.md); [`scope.yml`](scope.yml) shows how a signed template maps to an `[[allowlist]]` entry. **No lawyer has reviewed the template yet.** Have it checked before you use it with a third party.
 
 > **Reminder:** Benni must notify his employer before adding any paying client.
 
