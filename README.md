@@ -6,6 +6,8 @@
 
 [![CI](https://github.com/bboortz/nightwatch/actions/workflows/ci.yml/badge.svg)](https://github.com/bboortz/nightwatch/actions/workflows/ci.yml)
 
+**40C3 demo:** see the [demo recipe](docs/demo-40c3.md) and the one-page [handout](docs/handout.md) (EN/DE). The 90-second preview video `docs/demo/40c3-preview.mp4` is produced by [`docs/demo/record.sh`](docs/demo/record.sh). Security contact and disclosure policy: [SECURITY.md](SECURITY.md).
+
 nightwatch glues together proven open-source scanners (crt.sh, subfinder, testssl.sh, ssh-audit, DNS over HTTPS) and public risk data (CISA KEV, FIRST EPSS, NVD). The result is one HTML report that a small business can hand to whoever runs its IT. Each finding comes with evidence, a fix, the usual owner, and a way to verify the fix. A check that could not run is reported as such, never as "clean".
 
 **Sample report:** [`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) · [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German). These come from a real scan of the maintainer's own domain, so the real findings are left in: an exposed `.git`, OpenSSH 6.6 listed in KEV, and missing DMARC.
@@ -88,7 +90,7 @@ Only scan domains whose owner has agreed in writing. The one-page consent and sc
 
 - [Scanner roadmap](docs/tool-roadmap.md): what each tier checks and what comes next
 - [Prototype overview](docs/prototype-overview.md): every check in detail, design choices, the hand-verified sample, known limits
-- [CHANGELOG](CHANGELOG.md) (from 0.1.0 on)
+- [CHANGELOG](CHANGELOG.md) · [CONTRIBUTING](CONTRIBUTING.md) · [SECURITY](SECURITY.md)
 
 ## Development
 
