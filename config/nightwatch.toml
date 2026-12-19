@@ -1,0 +1,51 @@
+# nightwatch configuration – one file for allowlist, rate limits, report and white-label.
+# Copy to config/local.toml (git-ignored) for real client entries and run with
+#   NIGHTWATCH_CONFIG=config/local.toml
+
+[scanner]
+name = "nightwatch-exposure-check"
+contact = "bennib@mailbox.org"
+user_agent = "nightwatch-exposure-check/0.1 (+non-intrusive exposure scan; contact: bennib@mailbox.org)"
+
+[rate]
+requests_per_second = 2.0   # global ceiling for HTTP / TLS / TCP probes
+max_hosts = 25              # hard cap on discovered hosts that are actively probed
+http_timeout = 8
+port_timeout = 2.0
+
+[report]
+languages = ["en", "de"]    # every report is written in each language; the first is the default
+product_name = ""           # working name stays blank until Benni decides
+
+[whitelabel]
+company = "Exposure Check"
+contact_block = "E-Mail: bennib@mailbox.org"
+logo_path = ""              # optional PNG/SVG, embedded inline into the HTML
+
+[llm]
+enabled = false             # the template-only path is the default and always available
+
+[paths]
+data_dir = "data"           # findings JSON per run (git-ignored, sensitive)
+cache_dir = "cache"         # KEV / EPSS / NVD downloads (git-ignored)
+
+# ---------------------------------------------------------------------------
+# Allowlist. A domain is only scanned if it appears here WITH a consent reference.
+# Required: domain, granted_by, granted_on, contact, reference.
+# Optional: ip_ranges (extra ranges the owner confirms are theirs), checks.
+# ---------------------------------------------------------------------------
+# [[allowlist]]
+# domain = "example.de"
+# granted_by = "Benni (Inhaber)"
+# granted_on = "2026-12-12"
+# contact = "owner@example.de"
+# reference = "Eigene Domain – keine Fremdeinwilligung nötig"
+# ip_ranges = []
+
+[[allowlist]]
+domain = "benni.tech"
+granted_by = "Benni (Inhaber)"
+granted_on = "2026-12-12"
+contact = "Benni, Zustimmung per Paperclip-Task BEN-33"
+reference = "Eigene Domain – Zustimmung von Benni am 2026-12-12 im Task BEN-33 (\"You have my consent to scan benni.tech\")"
+ip_ranges = []
