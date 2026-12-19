@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nightwatch-scanner"
+dynamic = ["version"]
+description = "Non-intrusive, allowlist-only exposure check: one domain in, a prioritized EN/DE HTML report out."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "bboortz" }]
+keywords = ["security", "scanner", "attack-surface", "tls", "dns", "sarif"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "Natural Language :: English",
+    "Natural Language :: German",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+]
+# stdlib-only at runtime is a feature. Keep this list empty.
+# External scanners (subfinder, testssl.sh, ssh-audit) are optional and live in .tools/ or on PATH.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["ruff==0.17.8", "mypy"]
+
+[project.scripts]
+nightwatch = "nightwatch.cli:main"
+
+[project.urls]
+Repository = "https://github.com/bboortz/nightwatch"
+Issues = "https://github.com/bboortz/nightwatch/issues"
+Changelog = "https://github.com/bboortz/nightwatch/blob/main/CHANGELOG.md"
+Security = "https://github.com/bboortz/nightwatch/security/policy"
+
+[tool.setuptools]
+packages = ["nightwatch", "nightwatch.checks"]
+
+[tool.setuptools.package-data]
+nightwatch = ["standards.json"]
+
+[tool.setuptools.dynamic]
+version = { attr = "nightwatch.__version__" }
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+# Pinned explicitly so a newer ruff with different defaults does not turn CI red.
+select = ["E4", "E7", "E9", "F", "I", "UP"]

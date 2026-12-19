@@ -1,144 +1,104 @@
-# nightwatch – Exposure Check (prototype)
+# nightwatch
 
-A throwaway prototype: **one command turns one allowlisted domain into an HTML report in English and German** of prioritized, ticket-ready security findings. The report is 2–3 pages and prints to PDF. `nightwatch` is the working name only.
+**EN:** One command turns one domain you are allowed to scan into a 2–3 page report of prioritized, ticket-ready security findings, in English and German. Non-intrusive, allowlist-only, standard library only.
 
-> **Reminder:** Benni must notify his employer before adding any paying client.
+**DE:** Ein Befehl macht aus einer Domain, für die eine Einwilligung vorliegt, einen 2–3-seitigen Bericht mit priorisierten, ticketfertigen Sicherheitsbefunden, auf Deutsch und Englisch. Nicht-intrusiv, nur mit Allowlist, nur Python-Standardbibliothek.
 
-## Guardrails (built in, not optional)
+[![CI](https://github.com/bboortz/nightwatch/actions/workflows/ci.yml/badge.svg)](https://github.com/bboortz/nightwatch/actions/workflows/ci.yml)
 
-- **Allowlist only.** `run` refuses any domain that has no entry in the config's `[[allowlist]]` with `granted_by`, `granted_on`, `contact` and `reference` (exit code 2, nothing is sent over the network). During the scan, every host is checked again (`require_in_scope`: only the domain, its subdomains and explicitly consented IP ranges; only public IPs) before the first packet, including before the external tools testssl.sh and ssh-audit are started.
-- **Non-intrusive.** The scan only opens TCP connections, reads banners that services send anyway, does TLS handshakes, sends a few GET requests per host, runs `testssl.sh -p -s -S` (protocols, cipher categories, certificate; no `-U` vulnerability probes) and `ssh-audit --skip-rate-test` (a few connections with key exchange and host-key/modulus tests; never the connection-flood test), and reads public DNS records. There is no exploitation, no login attempts, no brute force and no fuzzing.
-- **Rate-limited** (`[rate].requests_per_second`, default 2/s), and every request sends a **scanner user agent with a contact address** (`[scanner]`). The config will not load unless the user agent contains the contact address.
-- **"likely" label.** Every CVE match based on a version banner is marked `likely`, never `confirmed`.
-- **Data protection.** Results stay local in `data/` (git-ignored). `python -m nightwatch delete <domain>` deletes all stored results for a domain.
-- **Consent.** The draft template is in [`docs/einwilligung-vorlage.md`](docs/einwilligung-vorlage.md). **It has not been reviewed by a lawyer**, and that review is Benni's step before any use with a third party.
+nightwatch glues together proven open-source scanners (crt.sh, subfinder, testssl.sh, ssh-audit, DNS over HTTPS) and public risk data (CISA KEV, FIRST EPSS, NVD). The result is one HTML report that a small business can hand to whoever runs its IT. Each finding comes with evidence, a fix, the usual owner, and a way to verify the fix. A check that could not run is reported as such, never as "clean".
 
-## Running from a clean machine
+**Sample report:** [`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) · [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German). These come from a real scan of the maintainer's own domain, so the real findings are left in: an exposed `.git`, OpenSSH 6.6 listed in KEV, and missing DMARC.
 
-Requirements: Linux or macOS, **Python ≥ 3.11** (nightwatch itself is standard library only), `bash`, `openssl`, `curl`, `unzip`. For testssl.sh also `hexdump`, `ps` and one of `dig`/`host`/`drill` (Debian/Ubuntu: `apt install bsdextrautils procps dnsutils`; most desktops already have them). If one is missing, the report says "testssl.sh: not fully checked … required programs missing (hexdump)" instead of pretending the check passed.
+## Install
+
+Python ≥ 3.11 is the only hard requirement. nightwatch has **no runtime dependencies**.
+
+1. **Single file (zipapp).** Download `nightwatch.pyz` and `nightwatch.pyz.sha256` from the [releases](https://github.com/bboortz/nightwatch/releases), then:
+   ```bash
+   sha256sum -c nightwatch.pyz.sha256 && python3 nightwatch.pyz --version
+   ```
+   To build it yourself: `make zipapp` (writes `dist/nightwatch.pyz`). The build is reproducible: the same commit always gives the same sha256.
+2. **pip** (once published on PyPI): `pip install nightwatch-scanner`, which gives you the `nightwatch` command. From a checkout: `pip install .`
+3. **Docker** (from the first tagged release on): `ghcr.io/bboortz/nightwatch:latest`. The image includes subfinder, testssl.sh, ssh-audit and `dig`, and runs as a non-root user. To build it locally: `docker build -t nightwatch:local .`
+
+## Quickstart
 
 ```bash
 git clone https://github.com/bboortz/nightwatch && cd nightwatch
-
-# Optional but recommended: pinned scanners in .tools/ (git-ignored)
-mkdir -p .tools/dl .tools/subfinder .tools/testssl
-curl -sSLo .tools/dl/subfinder.zip \
-  https://github.com/projectdiscovery/subfinder/releases/download/v2.17.0/subfinder_2.17.0_linux_amd64.zip
-unzip -o .tools/dl/subfinder.zip -d .tools/subfinder
-curl -sSLo .tools/dl/testssl.tar.gz https://github.com/testssl/testssl.sh/archive/refs/tags/v3.2.5.tar.gz
-tar -xzf .tools/dl/testssl.tar.gz -C .tools/testssl --strip-components=1
-pip install ssh-audit==3.9.0        # or, without pip: unpack the wheel into .tools/ssh-audit/
-#   curl -sSLo .tools/dl/ssh_audit.whl https://files.pythonhosted.org/packages/24/79/ce022332cf59f0eb2e1b8ff6cdab3f80502449fdf3c053f05191a5a87326/ssh_audit-3.9.0-py3-none-any.whl
-#   echo "3dad48d4678e0de31f6332cc7674f9d7dd1805f86babf3796f41c2fd879cb812  .tools/dl/ssh_audit.whl" | sha256sum -c
-#   python3 -m zipfile -e .tools/dl/ssh_audit.whl .tools/ssh-audit
-
-# Configuration: copy it and enter your own domain plus contact mailbox
 cp config/nightwatch.toml config/local.toml
-$EDITOR config/local.toml       # [scanner].contact/user_agent, [[allowlist]] entry
-export NIGHTWATCH_CONFIG=config/local.toml
-
+$EDITOR config/local.toml        # [scanner] contact + an [[allowlist]] entry with your consent reference
 python3 -m nightwatch run example.de
-#  -> data/example.de/<timestamp>.json   (raw findings)
-#  -> out/example.de.en.html             (English report, the default; print to PDF from the browser)
-#  -> out/example.de.de.html             (the same report in German)
+# -> out/example.de.en.html, out/example.de.de.html, data/example.de/<timestamp>.json
 ```
 
-The scanners are optional. Without subfinder, discovery uses only crt.sh and DNS. Without testssl.sh or ssh-audit, those checks are skipped and the report says so in "What was checked".
+nightwatch picks its config file in this order: `--config`, then `$NIGHTWATCH_CONFIG`, then `./config/local.toml`, then `./config/nightwatch.toml`. `config/local.toml` is git-ignored.
 
-Minimal machines without root (e.g. a slim container): extract the Debian packages for `hexdump`/`ps`/`drill` into `.tools/sysroot/` (`dpkg-deb -x <pkg>.deb .tools/sysroot`); nightwatch puts `.tools/sysroot/usr/bin` on the tool PATH automatically. That is how the sample below was produced. The "What was checked" section of the report lists the versions that were used.
-
-Other commands:
+With Docker, mount the config directory and an output directory:
 
 ```bash
-python3 -m nightwatch run example.de --no-enrich          # without NVD/KEV/EPSS (offline)
-python3 -m nightwatch render data/example.de/<ts>.json    # re-render the reports only
-python3 -m nightwatch render new.json --previous old.json # compare: closed findings
-python3 -m nightwatch delete example.de                   # GDPR deletion
-python3 -m unittest                                       # tests (allowlist, rank, render, Tier 1 parsers)
+docker run --rm -v "$PWD/config:/app/config:ro" -v "$PWD/out:/app/out" -v "$PWD/data:/app/data" \
+  ghcr.io/bboortz/nightwatch:latest run example.de
 ```
 
-**Rerun after a fix:** `run` compares automatically with the last run of the same domain. Findings that disappeared show up in the report under "Closed since last scan" ("Seit dem letzten Scan geschlossen" in German).
+**Optional scanners.** Without subfinder, testssl.sh or ssh-audit, the matching checks are skipped and the report names them under "What was checked". Pinned versions and a no-root install into `.tools/` are described in [`docs/prototype-overview.md`](docs/prototype-overview.md#running-from-a-clean-machine).
 
-## Pipeline
+## Guardrails (built in, not optional)
 
-Five stages, with one JSON run file passed between them (`nightwatch/`):
+- **Allowlist only.** `run` refuses any domain without an `[[allowlist]]` entry naming who consented, when, and a reference (exit code 2). The refusal happens before any network access. Every host is checked against the scope again before the first packet.
+- **Non-intrusive.** TCP connects, banners, TLS handshakes, a few GETs, and a fixed list of 16 exposed-file paths (≤ 34 requests per host). The depth checks add at most two security.txt GETs per host, one CORS GET per HTTPS endpoint and one MTA-STS policy GET per domain; cookies and mixed content are read from pages already fetched. No exploitation, no logins, no brute force, no fuzzing. Rate-limited (default 2 req/s), and the user agent carries a contact address.
+- **Auditable.** `--dry-run` prints every request a run would send and sends nothing. Every real run stores what it sent in `requests_log` (secrets redacted, cookie values hashed) and the report ends with a collapsible "What was sent?" appendix.
+- **Honest confidence.** Every CVE match based on a version banner is labeled `likely`, never `confirmed`.
+- **Failures are visible.** A tool that crashed, timed out or was not installed shows up as "not checked", both in the report and in SARIF.
+- **Data stays local.** Results live in `data/` (git-ignored). `nightwatch delete <domain>` removes them (GDPR).
 
-| Stage | Module | Content |
-| --- | --- | --- |
-| 1 discover | `discover.py` | crt.sh, subfinder (passive), DNS over HTTPS; at most `max_hosts` hosts |
-| 2 scan | `scan.py` + `checks/` | ports (remote access/databases/web), admin pages, `.git`/`.env`, TLS certificate; Tier 1: testssl.sh, ssh-audit, security headers, DNS hygiene (see below) |
-| 3 enrich | `enrich.py` | NVD (CPE from banner), CISA KEV, FIRST EPSS; cached in `cache/` with the download date |
-| 4 rank | `rank.py` | KEV → remote access/database → EPSS → CVSS → severity; traffic light; top 3–5; closed findings |
-| 5 render | `render.py` | one HTML report per language (English + German), template-only; white-label block from the config |
+## Commands
 
-Each finding has a title, asset, evidence, confidence (`confirmed`/`likely`), exploited in the wild, EPSS/CVSS, fix summary, numbered steps, who usually owns the fix, and how to verify the fix (`model.py`). The text fields are stored in German with an English version under `i18n.en`; facts (asset, severity, CVEs, scores) are shared, so both reports always say the same thing. A test fails if a scanner finding lacks its English text.
+```bash
+nightwatch run example.de                         # discover -> scan -> enrich -> rank -> render
+nightwatch run example.de --no-enrich             # offline: skip NVD/KEV/EPSS
+nightwatch run example.de --sarif out.sarif       # also write SARIF 2.1.0 for GitHub code scanning
+nightwatch run example.de --csv out.csv           # also write one CSV row per finding (incl. standards refs)
+nightwatch run example.de --dry-run               # print every planned request (method, URL, headers); no network
+nightwatch render data/example.de/<ts>.json       # re-render a saved run (also accepts --sarif, --csv)
+nightwatch render new.json --previous old.json    # NEW / CHANGED / UNCHANGED / FIXED badges vs. an older run
+nightwatch delete example.de                      # delete stored results (GDPR)
+```
 
-## Tier 1 checks (`nightwatch/checks/`)
+(`python3 -m nightwatch …` and `python3 nightwatch.pyz …` work the same way.)
 
-Roadmap and tiers: [`docs/tool-roadmap.md`](docs/tool-roadmap.md). Each module has a pure parser (tested with canned tool output in `tests/fixtures/`) and a thin runner that passes the scope gate first. Findings have the same shape as all others and go through enrich → rank → render unchanged, in both languages. "What was checked" lists, per tool, how many targets were checked and how many findings came out, so a clean result is stated rather than implied, and a tool that could not run is named.
+### GitHub code scanning
 
-| Tool | Runs against | Reports (check ids) |
-| --- | --- | --- |
-| testssl.sh 3.2.5 `-p -s -S` | every open 443/8443 | `tls.old_protocols` (SSLv2/3 high, TLS 1.0/1.1 medium), `tls.weak_ciphers` (NULL/EXPORT/LOW/3DES/obsolete), `tls.cert_quality` (weak key/signature, revoked…). An open port without TLS, a non-accepted exit code or a section with missing rows is reported as "not fully checked" (with the exit code and the state of each section), never as clean |
-| ssh-audit 3.9.0 | every open SSH port (once per IP) | `ssh.weak_algorithms` (ssh-audit "critical": kex/host key/MAC/cipher to remove or change), `ssh.outdated` (OpenSSH < 8.0, `likely`; folded into the banner-CVE finding when NVD already flags that port). Exit 1 (upstream `CONNECTION_ERROR`) is "SSH service connection failed", never a clean result |
-| Security headers | `GET /` on every HTTPS endpoint that serves a 2xx page | `web.headers` (missing HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy), `web.headers_weak` (HSTS < 180 days, CSP `unsafe-inline`/`unsafe-eval`/wildcards, invalid XFO, XCTO ≠ nosniff, `unsafe-url` referrer) |
-| DNS hygiene | apex domain + discovered names (DNS over HTTPS only) | `mail.spf_missing/_multiple/_weak/_too_many_lookups`, `mail.dmarc_missing/_none/_partial`, `mail.dkim_not_found` (21 common selectors, `likely`), `dns.dangling_cname` (target NXDOMAIN/no address, `likely`; high for takeover-prone providers) |
+`--sarif` writes SARIF 2.1.0 with `automationDetails.id = nightwatch/v1`, so the upload coexists with CodeQL. Severities map high/medium/low to `error`/`warning`/`note`, and `security-severity` is the CVSS score when there is one (otherwise 9.0/6.0/3.0). GitHub only shows alerts that point at a file in the repository, so every alert is anchored to the config file. Pass `--sarif-anchor scope.yml` to use a different file; the affected host is in the message. A ready-to-copy nightly workflow is in [`examples/github-action/nightwatch.yml`](examples/github-action/nightwatch.yml).
 
-Choices made (Benni can override):
-- **HSTS is reported once**, by the header probe, not by testssl.sh too (testssl runs without `-h`). **Certificate validity and expiry** stay with the in-process TLS handshake so they work without testssl.sh; testssl adds key/signature/revocation quality.
-- **The header probe reuses the `GET /` the scanner already sends** instead of a separate HEAD (`curl -I`) request: same headers, one request fewer, and no HEAD-vs-GET differences (some servers answer HEAD with 405).
-- **testssl.sh now runs on every HTTPS host**, not just the apex and `www` (≈40 s each). `max_hosts` still caps the total.
-- **Exit codes:** every external tool has an explicit list of accepted exit codes (testssl.sh 0/1, ssh-audit 0/2/3, subfinder 0); anything else is a tool error, and no findings are drawn from that run. testssl.sh exit 1 ("one ambiguous result") is accepted only if all three sections are complete. Details and upstream sources: "Exit code handling — audit" in `docs/tool-roadmap.md`.
-- testssl.sh and ssh-audit do their own handshakes outside the 2 req/s limiter; each run counts as one gated probe. Both are small: a few dozen handshakes per endpoint for testssl, a handful of connections for ssh-audit.
+### Checks, standards, trends
 
-## Defaults for open questions (Benni can override)
+- **Checks.** Besides ports, TLS, SSH, headers, exposed files and SPF/DMARC/DKIM, every run checks security.txt, HSTS preload status, CAA, cookie attributes, CORS with credentials, mixed content and MTA-STS/TLS-RPT. Each has a one-page description in [`docs/checks/`](docs/checks/) (what it tests, what not, the exact requests, the findings).
+- **Standards.** Every finding class maps to BSI IT-Grundschutz modules, ISO/IEC 27001:2022 Annex A controls and NIST CSF 2.0 subcategories ([`nightwatch/standards.json`](nightwatch/standards.json), sources and rationale in [`docs/standards-mapping.md`](docs/standards-mapping.md)). The report shows them in a "Standard" column and explains the three standards in an appendix. The mapping has not been reviewed by an auditor yet.
+- **Trends.** `run` compares with the most recent stored run for the domain (`data/<domain>/<UTC timestamp>.json`, newest by name) and marks each finding NEW, CHANGED or UNCHANGED; findings that disappeared are listed as FIXED. The first run of a domain has no badges.
+- **Machine-readable output.** The run JSON follows [`schema/nightwatch-run-v1.json`](schema/nightwatch-run-v1.json).
 
-| Question | Choice made | Where to change it |
-| --- | --- | --- |
-| Product name | blank, neutral working name `nightwatch` | `[report].product_name` |
-| Report language | **English by default, every report also in German** (Benni, 2026-12-12) | `[report].languages = ["en", "de"]`; first entry = default; `["de"]` for German only |
-| Delivery format | HTML file → PDF via the browser, no portal or feed | – |
-| Hosting | local only; paths and config are relative, so a later homelab/cron run works unchanged | `NIGHTWATCH_CONFIG`, `[paths]` |
-| Unattended operation | assumed for later: no interactive prompts, exit codes 0/2 | – |
-| Language model | off; the report is built **entirely from templates** (`[llm].enabled = false`) | `[llm]` |
-| Consent template / employer | template drafted; the lawyer review and employer notification are Benni's steps | – |
+## Legal and consent
 
-## Sample report
+Only scan domains whose owner has agreed in writing. A one-page consent template is coming as [`SCOPE_TEMPLATE_DE.md`](SCOPE_TEMPLATE_DE.md) / [`SCOPE_TEMPLATE_EN.md`](SCOPE_TEMPLATE_EN.md); until then, the German draft is [`docs/einwilligung-vorlage.md`](docs/einwilligung-vorlage.md). **No lawyer has reviewed the template yet.** Have it checked before you use it with a third party.
 
-[`samples/benni.tech.en.html`](samples/benni.tech.en.html) (English) and [`samples/benni.tech.de.html`](samples/benni.tech.de.html) (German) are the sample report for Benni's own domain `benni.tech` (scan from 2026-12-18 after the Reviewer iteration 4 rework, consent recorded in the config, run time 240 s). It is compared with the last Tier 1 scan (2026-12-14); none of the earlier findings has been closed yet. The run goes through one hardened error path for real: `trx.benni.tech:443` is listed as "not fully checked: no TLS handshake on this port (exit code 1)". Raw JSON stays local in `data/`.
+> **Reminder:** Benni must notify his employer before adding any paying client.
 
-Hand-verification (curl, DNS with `drill`, TCP banner and a raw SSH `KEXINIT` read, `openssl s_client`):
+## More
 
-| Finding | Hand check |
-| --- | --- |
-| OpenSSH 6.6.1p1 on `trx.benni.tech:22`, likely vulnerable, in KEV | Banner confirmed. The CVE match is only "likely" because Debian backports fixes |
-| SSH reachable from the internet (`trx`) | Confirmed |
-| **New (ssh-audit):** `trx.benni.tech:22` offers insecure SSH algorithms | Confirmed from the server's own `KEXINIT`: `diffie-hellman-group1-sha1`, `-group14-sha1`, `-group-exchange-sha1`, NIST ECDH, `ssh-dss`, `ssh-rsa`, `hmac-sha1` are offered |
-| `https://benni.tech/.git/HEAD` is public | Confirmed (`ref: refs/heads/main`; a random `.git/` path returns 404, so this is not a catch-all) |
-| No DMARC record | Confirmed (`_dmarc.benni.tech` NXDOMAIN) |
-| `http://benni.tech/` serves the page without a redirect to HTTPS | Confirmed |
-| **New (DNS hygiene):** no DKIM key under 21 common selectors (`likely`) | `MBO0001._domainkey` and the others return no record. Only a header of a mail Benni sends can confirm the real selector, so the finding stays "likely" |
+- [Scanner roadmap](docs/tool-roadmap.md): what each tier checks and what comes next
+- [Prototype overview](docs/prototype-overview.md): every check in detail, design choices, the hand-verified sample, known limits
+- [CHANGELOG](CHANGELOG.md) (from 0.1.0 on)
 
-Tier 1 checks that came back clean (stated in "What was checked"):
-- **testssl.sh:** `benni.tech:443` (now behind BunnyCDN) and `www.benni.tech:443` offer TLS 1.2/1.3 only, no weak cipher groups, Let's Encrypt ECDSA P-256 / SHA-384. `trx.benni.tech:443` is open but does not speak TLS (`openssl s_client`: no peer certificate), so it is listed as "not fully checked: no TLS handshake on this port" (testssl.sh's own "doesn't seem to be a TLS/SSL enabled server" message; exit code shown).
-- **Security headers:** `benni.tech` sends all five (HSTS 2 years, CSP `default-src 'none'`, XFO DENY, nosniff, `no-referrer`). `www` only redirects (301), so it is not judged.
-- **subfinder:** completed with exit 0, 23 names (listed as "passive subdomain search: 23 names found").
-- **SPF:** `v=spf1 include:mailbox.org ~all` (2 DNS lookups including the nested `mx`, limit 10). **Dangling CNAMEs:** none.
+## Development
 
-Bugs found while building Tier 1:
-- **The 2026-12-12 sample listed "testssl.sh 3.2.5" as used, but testssl.sh had never run.** It aborted at start-up ("You need to install hexdump") and the wrapper read the missing output as "no old protocols". Tool failures are now visible in the report, and testssl.sh starts with a clean environment.
-- An open port without TLS made testssl.sh say "not offered" for everything, which first read as clean. It is now "not fully checked".
-- Reviewer iteration 1 (2026-12-14): a testssl.sh run that stopped partway, an empty/WARN-only output, and DNS outages could still read as clean or produce false findings. Missing sections are now "incomplete output", "no TLS" needs positive evidence, failed DNS lookups suppress dependent findings, and error reasons are translated codes.
-- Reviewer iteration 2 (2026-12-18): testssl.sh error exits (e.g. 246 = connection lost mid-scan) and sections with only some of their rows still read as clean, ssh-audit exit 1 (connection error) read as "0 findings", and subfinder ignored its exit code entirely. Each wrapper now has an accepted-exit-code policy, and testssl.sh sections are checked against a fixed id list.
+```bash
+make test     # python3 -m unittest discover -s tests   (stdlib only)
+make lint     # ruff check nightwatch/ tests/           (pip install -e '.[dev]')
+make zipapp   # dist/nightwatch.pyz + sha256
+make docker   # docker build -t nightwatch:local .
+```
 
-Earlier false positives (2026-12-12): NVD CVEs outside the version range, a 502 error page as "served unencrypted", a 301 redirect as "missing security headers".
+CI (`.github/workflows/ci.yml`) runs tests on Python 3.11 and 3.12, ruff, a fresh-venv `pip install`, a reproducible zipapp build, and a Docker build. Pushing a `v*` tag runs `release.yml`, which attaches `nightwatch.pyz` plus its sha256 to the GitHub Release and pushes the image to GHCR. PyPI publishing is intentionally manual.
 
-Hosts whose DNS points to private, LAN or CGNAT/Tailscale addresses are not probed. The report lists them under "What was checked".
-
-
-## Known limits of the prototype
-
-- Banner-based CVE matching is imprecise, because distributions backport fixes, so every such finding is labeled "likely".
-- DKIM is checked only against a list of common selectors; a custom selector looks like "no DKIM" (hence `likely`). Hosts without a public DNS name are not found.
-- Dangling-CNAME detection only covers names that discovery found and that no longer resolve; a CNAME to a provider that still answers for unclaimed names (e.g. some CDNs) is not detected.
-- The NVD API is slow without an API key. The first enrich run can take a few minutes, but later runs use the cache.
+License: MIT.

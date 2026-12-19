@@ -123,7 +123,7 @@ def run_ssh_audit(prober, host: str, ip: str, port: int) -> tuple[list[Finding],
     cmd = ssh_audit_cmd()
     if not cmd:
         return [], {**status, "error": "not_installed"}
-    prober.authorize(host, ip)  # allowlist + public-IP gate, before the first packet
+    prober.authorize(host, ip, tool="ssh-audit")  # allowlist + public-IP gate, before the first packet
     env = tool_env()
     if cmd[0] == sys.executable:
         env["PYTHONPATH"] = str(ROOT / ".tools" / "ssh-audit")
