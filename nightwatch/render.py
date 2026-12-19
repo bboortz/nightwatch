@@ -29,7 +29,7 @@ L = {
         "conf": {"confirmed": "bestätigt", "likely": "wahrscheinlich (nur aus Versionsangabe abgeleitet)"},
         "kev": "Wird laut CISA aktiv ausgenutzt", "epss": "EPSS (Ausnutzungswahrscheinlichkeit 30 Tage)",
         "rest": "Alle weiteren Funde", "none_rest": "Keine weiteren Funde.",
-        "area": {"services": "Dienste", "web": "Web", "mail": "Mail", "certificates": "Zertifikate",
+        "area": {"services": "Dienste", "web": "Web", "mail": "Mail", "dns": "DNS", "certificates": "Zertifikate",
                  "vulnerabilities": "Bekannte Schwachstellen", "discovery": "Inventar"},
         "closed": "Seit dem letzten Scan geschlossen", "checked": "Was geprüft wurde – und was nicht",
         "not_checked": ("Nicht geprüft: interne Netze, Logins/Passwörter, Ausnutzbarkeit (keine Angriffe), "
@@ -41,9 +41,10 @@ L = {
         "checks": [
             "Inventar: Zertifikatstransparenz (crt.sh), passive Subdomain-Suche (subfinder), DNS-Abfragen",
             "Offene Ports: TCP-Verbindungsaufbau zu ausgewählten Fernzugriffs-, Datenbank- und Webports, nur freiwillig gesendete Banner gelesen",
-            "Web: wenige harmlose GET-Anfragen je Host (Sicherheits-Header, Admin-Seiten, .git/.env)",
-            "TLS/Zertifikate: Handshake, Ablaufdatum, Gültigkeit, Protokollversionen (testssl.sh)",
-            "Mail: SPF, DMARC (DNS); DKIM nur, wenn ein Selektor bekannt ist",
+            "Web: wenige harmlose GET-Anfragen je Host (Admin-Seiten, .git/.env); Sicherheits-Header HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy",
+            "TLS/Zertifikate: Handshake, Ablaufdatum, Gültigkeit; testssl.sh (nur -p -s -S): Protokollversionen, schwache Cipher-Gruppen, Schlüssel/Signatur des Zertifikats",
+            "SSH: ssh-audit (wenige Verbindungen mit Schlüsseltausch, keine Anmeldung, kein Verbindungsraten-Test): Schlüsseltausch-, Host-Schlüssel-, MAC- und Cipher-Auswahl, OpenSSH-Alter",
+            "Mail/DNS: SPF (Vorhandensein, Strenge, Anzahl DNS-Abfragen), DMARC (Richtlinie), DKIM (gängige Selektoren, ohne Gewähr), verwaiste CNAME-Einträge",
             "Bekannte Schwachstellen: NVD, CISA-KEV-Liste, EPSS-Werte (lokal zwischengespeichert)",
         ],
         "inv": ("Gefundene Hosts: {hosts} · davon von außen geprüft: {scanned} · offene Dienste: {services}"
@@ -51,6 +52,27 @@ L = {
         "skipped": ("Nicht geprüft, weil sie auf private/interne Adressen zeigen: {names}. "
                     "Die Namen sind trotzdem öffentlich sichtbar (DNS/Zertifikatslogs) und verraten interne Strukturen."),
         "tools": "Werkzeugversionen", "sources": "Datenquellen", "as_of": "Stand",
+        "cov": {"subfinder": "Passive Subdomain-Suche (subfinder)", "testssl.sh": "TLS-Tiefenprüfung (testssl.sh)", "ssh-audit": "SSH-Konfiguration (ssh-audit)",
+                "headers": "Sicherheits-Header", "dns": "DNS-Hygiene (SPF/DMARC/DKIM/CNAME)"},
+        "cov_ok": "{n} {nt} geprüft, {f} {ft}", "cov_none": "kein passendes Ziel gefunden",
+        "cov_nt": ("Ziel", "Ziele"), "cov_ft": ("Fund", "Funde"),
+        "cov_err": "nicht vollständig geprüft bei {t}: {e}", "cov_skip": "{n} übersprungen (keine Seite mit Inhalt)",
+        "cov_dkim": "DKIM-Selektoren gefunden: {s}", "cov_exit": "Exit-Code {c}", "cov_names": "{n} Namen gefunden",
+        "sect": {"protocols": "Protokolle", "ciphers": "Cipher-Gruppen", "server_defaults": "Zertifikat/Server-Standards"},
+        "sect_state": {"complete": "vollständig", "incomplete": "unvollständig", "inconclusive": "nicht eindeutig",
+                       "missing": "nicht geprüft"},
+        "err": {"not_installed": "Werkzeug nicht installiert", "disabled": "in der Konfiguration abgeschaltet",
+                "missing_deps": "benötigte Programme fehlen", "timeout": "Zeitüberschreitung",
+                "tool_failed": "Werkzeug ließ sich nicht starten", "no_output": "keine Ausgabe",
+                "invalid_output": "Ausgabe nicht lesbar",
+                "incomplete_output": "Ausgabe unvollständig (Prüfung vorzeitig abgebrochen)",
+                "incomplete_section": "Prüfabschnitt nur teilweise ausgegeben",
+                "inconclusive_section": "ein oder mehrere Prüfschritte waren nicht eindeutig",
+                "tool_error": "Werkzeug meldete einen Fehler, Ergebnis verworfen",
+                "connection_error": "Verbindung zum SSH-Dienst fehlgeschlagen",
+                "tool_fatal": "Werkzeug hat die Prüfung mit einem Fehler abgebrochen",
+                "no_tls": "kein TLS-Handshake auf diesem Port", "no_ssh": "kein SSH-Handshake auf diesem Port",
+                "dns_lookup_failed": "DNS-Abfragen fehlgeschlagen, davon abhängige Prüfungen ausgelassen"},
         "footer": ("Scan-Zeitpunkt: {ts}. Ergebnisse wurden ausschließlich mit nicht-invasiven Prüfungen und mit "
                    "Einwilligung ({consent}) erhoben. Vertraulich."),
         "name": "Deutsch",
@@ -65,7 +87,7 @@ L = {
         "confidence": "Confidence", "conf": {"confirmed": "confirmed", "likely": "likely (version banner only)"},
         "kev": "Known exploited (CISA KEV)", "epss": "EPSS (30-day exploit probability)",
         "rest": "All other findings", "none_rest": "No other findings.",
-        "area": {"services": "Services", "web": "Web", "mail": "Mail", "certificates": "Certificates",
+        "area": {"services": "Services", "web": "Web", "mail": "Mail", "dns": "DNS", "certificates": "Certificates",
                  "vulnerabilities": "Known vulnerabilities", "discovery": "Inventory"},
         "closed": "Closed since last scan", "checked": "What was checked – and what was not",
         "not_checked": ("Not checked: internal networks, logins/passwords, exploitability, application logic, "
@@ -76,9 +98,10 @@ L = {
         "checks": [
             "Inventory: certificate transparency (crt.sh), passive subdomain search (subfinder), DNS lookups",
             "Open ports: TCP connects to selected remote-access, database and web ports; only banners the service sends by itself are read",
-            "Web: a few harmless GET requests per host (security headers, admin pages, .git/.env)",
-            "TLS/certificates: handshake, expiry date, validity, protocol versions (testssl.sh)",
-            "Mail: SPF, DMARC (DNS); DKIM only if a selector is known",
+            "Web: a few harmless GET requests per host (admin pages, .git/.env); security headers HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy",
+            "TLS/certificates: handshake, expiry date, validity; testssl.sh (-p -s -S only): protocol versions, weak cipher groups, certificate key/signature",
+            "SSH: ssh-audit (a few connections with key exchange, no login, no connection-rate test): key exchange, host key, MAC and cipher selection, OpenSSH age",
+            "Mail/DNS: SPF (presence, strictness, DNS lookup count), DMARC (policy), DKIM (common selectors, best effort), dangling CNAME records",
             "Known vulnerabilities: NVD, CISA KEV list, EPSS scores (cached locally)",
         ],
         "inv": ("Hosts found: {hosts} · checked from outside: {scanned} · open services: {services}"
@@ -86,6 +109,27 @@ L = {
         "skipped": ("Not checked because they point to private/internal addresses: {names}. "
                     "The names are still publicly visible (DNS/certificate logs) and reveal internal structure."),
         "tools": "Tool versions", "sources": "Data sources", "as_of": "as of",
+        "cov": {"subfinder": "Passive subdomain search (subfinder)", "testssl.sh": "TLS deep check (testssl.sh)", "ssh-audit": "SSH configuration (ssh-audit)",
+                "headers": "Security headers", "dns": "DNS hygiene (SPF/DMARC/DKIM/CNAME)"},
+        "cov_ok": "{n} {nt} checked, {f} {ft}", "cov_none": "no matching target found",
+        "cov_nt": ("target", "targets"), "cov_ft": ("finding", "findings"),
+        "cov_err": "not fully checked on {t}: {e}", "cov_skip": "{n} skipped (no page with content)",
+        "cov_dkim": "DKIM selectors found: {s}", "cov_exit": "exit code {c}", "cov_names": "{n} names found",
+        "sect": {"protocols": "protocols", "ciphers": "cipher groups", "server_defaults": "certificate/server defaults"},
+        "sect_state": {"complete": "complete", "incomplete": "incomplete", "inconclusive": "inconclusive",
+                       "missing": "not checked"},
+        "err": {"not_installed": "tool not installed", "disabled": "turned off in the configuration",
+                "missing_deps": "required programs missing", "timeout": "timed out",
+                "tool_failed": "tool could not be started", "no_output": "no output",
+                "invalid_output": "output not readable",
+                "incomplete_output": "incomplete output (check stopped partway)",
+                "incomplete_section": "check section only partly reported",
+                "inconclusive_section": "one or more checks were inconclusive",
+                "tool_error": "tool reported an error, result discarded",
+                "connection_error": "SSH service connection failed",
+                "tool_fatal": "tool stopped the check with an error",
+                "no_tls": "no TLS handshake on this port", "no_ssh": "no SSH handshake on this port",
+                "dns_lookup_failed": "DNS lookups failed, dependent checks left out"},
         "footer": ("Scan time: {ts}. Results were collected only with non-intrusive checks and with "
                    "consent ({consent}). Confidential."),
         "name": "English",
@@ -186,6 +230,48 @@ def _llm_wording(cfg: Config, findings: list[Finding]) -> None:
         return
 
 
+def _err_text(r: dict, t: dict) -> str:
+    """Status row -> localized reason. Known codes are translated; unknown values pass through."""
+    e = t["err"].get(r["error"], r["error"])
+    extra = [r["detail"]] if r.get("detail") else []
+    if r.get("exit_code"):
+        extra.append(t["cov_exit"].format(c=r["exit_code"]))
+    # testssl.sh: say which sections were complete, partial or not reached – "section skipped by
+    # tool exit" must not read like "section complete, 0 findings"
+    for k, v in (r.get("sections") or {}).items():
+        extra.append(f"{t['sect'].get(k, k)}: {t['sect_state'].get(v, v)}")
+    return f"{e} ({', '.join(extra)})" if extra else e
+
+
+def _plural(n: int, forms: tuple[str, str]) -> str:
+    return forms[0] if n == 1 else forms[1]
+
+
+def _coverage(cov: dict, t: dict) -> list[str]:
+    """One line per Tier 1 tool: what it ran against and what it found – a clean result is stated, not implied."""
+    out = []
+    for tool, label in t["cov"].items():
+        if tool not in cov:
+            continue
+        rows = cov[tool]
+        done = [r for r in rows if "findings" in r]
+        errs = [r for r in rows if "error" in r]
+        skipped = [r for r in rows if "skipped" in r]
+        nf = sum(r["findings"] for r in done)
+        # discovery tools (subfinder) report names, not findings: state the name count instead
+        parts = [t["cov_ok"].format(n=len(done), nt=_plural(len(done), t["cov_nt"]), f=nf,
+                                    ft=_plural(nf, t["cov_ft"]))] if done and not all("names" in r for r in done) else []
+        if skipped:
+            parts.append(t["cov_skip"].format(n=len(skipped)))
+        parts += [t["cov_err"].format(t=r["target"], e=_err_text(r, t)) for r in errs]
+        parts += [t["cov_names"].format(n=r["names"]) for r in done if "names" in r]
+        sel = [s for r in done for s in r.get("dkim_selectors", [])]
+        if sel:
+            parts.append(t["cov_dkim"].format(s=", ".join(sel)))
+        out.append(f"<li>{escape(label)}: {escape('; '.join(parts) or t['cov_none'])}</li>")
+    return out
+
+
 def render(cfg: Config, run: dict, lang: str | None = None, alternates: dict[str, str] | None = None) -> str:
     """Render one report. `alternates` maps other language codes to relative links."""
     lang = lang if lang in L else languages(cfg)[0]
@@ -256,6 +342,7 @@ def render(cfg: Config, run: dict, lang: str | None = None, alternates: dict[str
     if skipped:
         names = ", ".join(s["host"] for s in skipped)
         h.append(f"<li>{escape(t['skipped'].format(names=names))}</li>")
+    h += _coverage(run.get("coverage") or {}, t)
     ver = ", ".join(f"{k} {v}" for k, v in {**tools, "nightwatch": run.get("version")}.items() if v)
     if ver:
         h.append(f"<li>{escape(t['tools'])}: {escape(ver)}</li>")

@@ -227,6 +227,14 @@ def enrich(cfg: Config, run: dict) -> dict:
                     owner_hint=svcs[0].get("owner_hint_en") or "Server admin",
                     verify=f"Rescan: the banner of {asset} shows a current version, or `nightwatch run` reports the finding as closed.")}))
 
+    # A banner CVE finding already says "update this version"; the generic
+    # ssh-audit "outdated OpenSSH" finding for the same port adds nothing then.
+    cve_assets = {f.asset for f in findings if f.check == "vuln.banner_cve"}
+    folded = {f.asset for f in findings if f.check == "ssh.outdated" and f.asset in cve_assets}
+    findings = [f for f in findings if not (f.check == "ssh.outdated" and f.asset in folded)]
+    for st in (run.get("coverage") or {}).get("ssh-audit", []):
+        if st.get("target") in folded and st.get("findings"):
+            st["findings"] -= 1  # coverage counts what the report shows
     run["findings"] = findings
     run.setdefault("data_sources", {}).update({
         "kev": {"date": c.date("kev"), "entries": len(kev)},

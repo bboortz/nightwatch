@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .config import Config, Consent, NotAllowed, host_in_scope, ip_probe_allowed
+from .config import Config, Consent, require_in_scope
 
 
 class RateLimiter:
@@ -51,12 +51,16 @@ class Prober:
         self.count = 0
 
     def _gate(self, host: str, ip: str | None = None):
-        if not host_in_scope(self.consent, host):
-            raise NotAllowed(f"Host außerhalb des Einwilligungsumfangs: {host}")
-        if not ip_probe_allowed(self.consent, ip):
-            raise NotAllowed(f"Nicht-öffentliche IP wird nicht geprüft: {host} -> {ip}")
+        require_in_scope(self.consent, host, ip)
         self.limiter.wait()
         self.count += 1
+
+    def authorize(self, host: str, ip: str | None = None) -> None:
+        """Scope gate + rate limit for an external tool run (testssl.sh, ssh-audit).
+
+        Must be called before the subprocess starts; raises NotAllowed otherwise.
+        """
+        self._gate(host, ip)
 
     def tcp_open(self, host: str, port: int, ip: str | None = None) -> bool:
         self._gate(host, ip)
@@ -127,15 +131,34 @@ _DOH = "https://cloudflare-dns.com/dns-query"
 _TYPES = {"A": 1, "AAAA": 28, "CNAME": 5, "MX": 15, "TXT": 16, "CAA": 257}
 
 
-def dns(name: str, rtype: str, ua: str) -> list[str]:
-    """DNS lookup via DNS-over-HTTPS (no dig on the box); passive for the target."""
+def _doh(name: str, rtype: str, ua: str) -> dict | None:
     q = urllib.parse.urlencode({"name": name, "type": rtype})
     req = urllib.request.Request(f"{_DOH}?{q}", headers={"Accept": "application/dns-json", "User-Agent": ua})
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
-            data = json.load(r)
+            return json.load(r)
     except (urllib.error.URLError, OSError, ValueError):
-        return []
+        return None
+
+
+class DnsLookupError(Exception):
+    """The DNS lookup itself failed (resolver unreachable, SERVFAIL, bad answer) – not "no records"."""
+
+
+def dns_rcode(name: str, ua: str) -> int | None:
+    """DNS response code for `name` (0 NOERROR, 3 NXDOMAIN); None if the lookup itself failed."""
+    data = _doh(name, "A", ua)
+    return data.get("Status") if isinstance(data, dict) else None
+
+
+def dns_strict(name: str, rtype: str, ua: str) -> list[str]:
+    """Like dns(), but raises DnsLookupError when the lookup failed instead of returning [].
+
+    NOERROR (0) and NXDOMAIN (3) are answers; anything else (no response, SERVFAIL, REFUSED) is not.
+    """
+    data = _doh(name, rtype, ua)
+    if not isinstance(data, dict) or data.get("Status") not in (0, 3):
+        raise DnsLookupError(f"{rtype} {name}")
     want = _TYPES[rtype]
     out = []
     for a in data.get("Answer", []) or []:
@@ -145,3 +168,15 @@ def dns(name: str, rtype: str, ua: str) -> list[str]:
                 v = "".join(p for p in v.split('"') if p.strip() or p == " ") if v.startswith('"') else v
             out.append(v.rstrip("."))
     return out
+
+
+def dns(name: str, rtype: str, ua: str) -> list[str]:
+    """DNS lookup via DNS-over-HTTPS (no dig on the box); passive for the target.
+
+    Returns [] on lookup failure too – callers that turn an empty answer into a
+    finding must use dns_strict() (see checks/dns_hygiene.py).
+    """
+    try:
+        return dns_strict(name, rtype, ua)
+    except DnsLookupError:
+        return []

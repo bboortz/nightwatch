@@ -153,6 +153,19 @@ def host_in_scope(consent: Consent, host: str) -> bool:
     return any(ip in n for n in consent.networks())
 
 
+def require_in_scope(consent: Consent, host: str, ip: str | None = None) -> None:
+    """Raise NotAllowed unless `host` (and, if given, `ip`) may be contacted.
+
+    The single gate every active check calls before its first network packet –
+    the in-process probes via net.Prober and the external tools (testssl.sh,
+    ssh-audit) via Prober.authorize().
+    """
+    if not host_in_scope(consent, host):
+        raise NotAllowed(f"Host outside the consent scope: {host}")
+    if not ip_probe_allowed(consent, ip):
+        raise NotAllowed(f"Non-public IP is not probed: {host} -> {ip}")
+
+
 def ip_probe_allowed(consent: Consent, ip: str | None) -> bool:
     """Only public IPs are probed; private/CGNAT/loopback only if explicitly consented.
 
