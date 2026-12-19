@@ -1,4 +1,4 @@
-"""BEN-57 depth + trust wave: the seven nw.* checks, standards mapping, CSV, diff badges,
+"""Depth + trust wave: the seven nw.* checks, standards mapping, CSV, diff badges,
 request log / redaction, --dry-run and JSON schema v1."""
 import base64
 import csv

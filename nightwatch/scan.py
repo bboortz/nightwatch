@@ -371,7 +371,7 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
 
 def depth_checks(cfg: Config, consent: Consent, disc: dict, p: Prober, resolver, sectxt_endpoints: dict[str, str],
                  apex_hsts: str | None, coverage: dict) -> list[Finding]:
-    """Domain-level depth checks (BEN-57): security.txt, HSTS preload, CAA, MTA-STS/TLS-RPT.
+    """Domain-level depth checks: security.txt, HSTS preload, CAA, MTA-STS/TLS-RPT.
     Per-endpoint ones (cookies, CORS, mixed content) run inside scan_web.
 
     A crash in one check becomes `error: internal_error` on its coverage row (never a silent pass,
