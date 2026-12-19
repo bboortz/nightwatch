@@ -401,6 +401,7 @@ class ScanWiringTest(unittest.TestCase):
                 mock.patch.object(scan_mod, "scan_tls", return_value=([], {})), \
                 mock.patch.object(scan_mod, "run_testssl", side_effect=ssl_st) as rt, \
                 mock.patch.object(scan_mod, "run_ssh_audit", side_effect=ssh_st) as rs, \
+                mock.patch.object(scan_mod, "depth_checks", return_value=[]), \
                 mock.patch.object(scan_mod, "check_dns",
                                   return_value=([], {"target": "example.de", "tool": "dns", "error": "dns_lookup_failed"})):
             out = scan_mod.scan(cfg, CONSENT, d, resolver=object())
@@ -424,7 +425,9 @@ CODES = ("not_installed", "disabled", "missing_deps", "timeout", "tool_failed", 
          # Tier 2 (ctlog.query, probe_exposed_paths)
          "http_5xx", "http_4xx", "unreachable", "invalid_response_empty", "invalid_response_truncated",
          "invalid_response_not_json", "invalid_response_not_list", "connect_failed", "paths_unanswered",
-         "internal_error")
+         "internal_error",
+         # BEN-57 depth checks (mta_sts: policy host excluded by the consent)
+         "not_allowlisted")
 ENGLISH_LEAKS = ("no TLS", "no SSH", "not installed", "missing", "incomplete", "timed out", "lookup",
                  "TimeoutExpired", "JSONDecodeError", "OSError", "ValueError", "exit code", "target(s)",
                  "finding(s)", "best effort")

@@ -1,0 +1,969 @@
+{
+  "version": "0.1.0",
+  "domain": "benni.tech",
+  "scan_date": "2026-12-18T12:00:00Z",
+  "consent_reference": "Benni (Inhaber), 2026-12-12: synthetic test fixture",
+  "discovery": {
+    "domain": "benni.tech",
+    "dns": {
+      "mx": [
+        "10 mx.example.net"
+      ],
+      "txt": [
+        "v=spf1 -all"
+      ],
+      "caa": [],
+      "dmarc": [
+        "v=DMARC1; p=reject"
+      ]
+    },
+    "hosts": [
+      {
+        "host": "benni.tech",
+        "a": [
+          "9.9.9.9"
+        ],
+        "aaaa": []
+      }
+    ],
+    "cname_only": [],
+    "hosts_truncated": 0,
+    "sources": {},
+    "coverage": {},
+    "not_scanned": []
+  },
+  "services": [
+    {
+      "host": "benni.tech",
+      "ip": "9.9.9.9",
+      "port": 80,
+      "service": "HTTP",
+      "banner": "",
+      "product": null,
+      "owner_hint": "Webhoster",
+      "owner_hint_en": "Web host"
+    },
+    {
+      "host": "benni.tech",
+      "ip": "9.9.9.9",
+      "port": 443,
+      "service": "HTTPS",
+      "banner": "",
+      "product": null,
+      "owner_hint": "Webhoster",
+      "owner_hint_en": "Web host"
+    }
+  ],
+  "findings": [
+    {
+      "check": "web.headers",
+      "area": "web",
+      "title": "Sicherheits-Header der Webseite fehlen",
+      "asset": "benni.tech:443",
+      "evidence": "GET https://benni.tech/ -> HTTP 200; fehlend: content-security-policy, x-frame-options, x-content-type-options, referrer-policy",
+      "confidence": "confirmed",
+      "severity": "low",
+      "why": "Diese Header sind ein günstiger Zusatzschutz gegen häufige Browser-Angriffe.",
+      "fix_summary": "Fehlende Sicherheits-Header im Webserver ergänzen.",
+      "fix_steps": [
+        "Header `content-security-policy` setzen – begrenzt, welche Skripte die Seite laden darf (Startwert: `default-src 'self'; frame-ancestors 'self'`).",
+        "Header `x-frame-options` setzen – verhindert Einbettung der Seite in fremde Seiten (Clickjacking) (Startwert: `SAMEORIGIN`).",
+        "Header `x-content-type-options` setzen – verhindert falsche Interpretation von Dateitypen (Startwert: `nosniff`).",
+        "Header `referrer-policy` setzen – verhindert, dass vollständige URLs an fremde Seiten weitergegeben werden (Startwert: `strict-origin-when-cross-origin`).",
+        "Seite danach einmal komplett durchklicken, da eine zu strenge Content-Security-Policy Funktionen blockieren kann."
+      ],
+      "owner_hint": "Webhoster / Webagentur",
+      "verify": "`curl -sI https://benni.tech/` listet die Header content-security-policy, x-frame-options, x-content-type-options, referrer-policy.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "title": "Website security headers are missing",
+          "evidence": "GET https://benni.tech/ -> HTTP 200; missing: content-security-policy, x-frame-options, x-content-type-options, referrer-policy",
+          "why": "These headers are a cheap extra layer of protection against common browser attacks.",
+          "fix_summary": "Add the missing security headers in the web server.",
+          "fix_steps": [
+            "Set header `content-security-policy` – limits which scripts the page may load (starting value: `default-src 'self'; frame-ancestors 'self'`).",
+            "Set header `x-frame-options` – stops other sites from embedding the page (clickjacking) (starting value: `SAMEORIGIN`).",
+            "Set header `x-content-type-options` – stops browsers from misreading file types (starting value: `nosniff`).",
+            "Set header `referrer-policy` – stops full URLs from leaking to other sites (starting value: `strict-origin-when-cross-origin`).",
+            "Click through the whole site afterwards; a too-strict Content-Security-Policy can block features."
+          ],
+          "owner_hint": "Web host / web agency",
+          "verify": "`curl -sI https://benni.tech/` lists the headers content-security-policy, x-frame-options, x-content-type-options, referrer-policy."
+        }
+      },
+      "id": "e5d0c178dd49",
+      "diff": ""
+    },
+    {
+      "check": "nw.mixed_content_active",
+      "area": "web",
+      "title": "HTTPS-Seite lädt Skripte/Styles/Formulare über unverschlüsseltes HTTP",
+      "asset": "benni.tech:443",
+      "evidence": "GET https://benni.tech/: 1 aktive http://-Einbindung(en): http://cdn.example.com/a.js",
+      "confidence": "confirmed",
+      "severity": "high",
+      "why": "Wer die Verbindung mitlesen kann (WLAN, Provider), kann diese Teile austauschen und damit die ganze Seite übernehmen – die HTTPS-Verschlüsselung ist ausgehebelt.",
+      "fix_summary": "Alle eingebundenen Skripte, Styles, iframes und Formularziele auf https:// umstellen.",
+      "fix_steps": [
+        "Die genannten URLs im Seiten-Template bzw. CMS auf `https://` ändern.",
+        "Prüfen, ob die Fremdquellen HTTPS anbieten; sonst Dateien selbst hosten.",
+        "Optional CSP `upgrade-insecure-requests` setzen."
+      ],
+      "owner_hint": "Webhoster / Webagentur",
+      "verify": "Seite im Browser öffnen, Entwicklerwerkzeuge (F12) -> Konsole: keine Meldung „Mixed Content“.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Web host / web agency",
+          "title": "HTTPS page loads scripts/styles/forms over unencrypted HTTP",
+          "evidence": "GET https://benni.tech/: 1 active http:// reference(s): http://cdn.example.com/a.js",
+          "why": "Anyone who can see the connection (Wi-Fi, provider) can swap these parts and take over the whole page – HTTPS no longer protects it.",
+          "fix_summary": "Switch every embedded script, stylesheet, iframe and form target to https://.",
+          "fix_steps": [
+            "Change the listed URLs to `https://` in the page template or CMS.",
+            "Check whether the third-party sources offer HTTPS; otherwise host the files yourself.",
+            "Optionally set the CSP `upgrade-insecure-requests`."
+          ],
+          "verify": "Open the page in a browser, developer tools (F12) -> console: no \"Mixed Content\" message."
+        }
+      },
+      "id": "f651d5c0a0e4",
+      "diff": ""
+    },
+    {
+      "check": "nw.mixed_content_passive",
+      "area": "web",
+      "title": "HTTPS-Seite lädt Bilder/Medien über unverschlüsseltes HTTP",
+      "asset": "benni.tech:443",
+      "evidence": "GET https://benni.tech/: 1 passive http://-Einbindung(en): http://cdn.example.com/x.png",
+      "confidence": "confirmed",
+      "severity": "medium",
+      "why": "Mitlesende sehen, welche Inhalte aufgerufen werden, und können Bilder austauschen; Browser zeigen die Seite als „nicht vollständig sicher“.",
+      "fix_summary": "Bilder und Medien über https:// einbinden.",
+      "fix_steps": [
+        "Die genannten URLs auf `https://` ändern (z. B. Suchen/Ersetzen in der CMS-Datenbank).",
+        "Optional CSP `upgrade-insecure-requests` setzen."
+      ],
+      "owner_hint": "Webhoster / Webagentur",
+      "verify": "Seite im Browser öffnen, Entwicklerwerkzeuge (F12) -> Konsole: keine Meldung „Mixed Content“.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Web host / web agency",
+          "title": "HTTPS page loads images/media over unencrypted HTTP",
+          "evidence": "GET https://benni.tech/: 1 passive http:// reference(s): http://cdn.example.com/x.png",
+          "why": "Eavesdroppers see which content is viewed and can swap images; browsers mark the page as \"not fully secure\".",
+          "fix_summary": "Embed images and media via https://.",
+          "fix_steps": [
+            "Change the listed URLs to `https://` (e.g. search/replace in the CMS database).",
+            "Optionally set the CSP `upgrade-insecure-requests`."
+          ],
+          "verify": "Open the page in a browser, developer tools (F12) -> console: no \"Mixed Content\" message."
+        }
+      },
+      "id": "3fc2b49603ab",
+      "diff": ""
+    },
+    {
+      "check": "nw.cors_reflected_credentials",
+      "area": "web",
+      "title": "CORS: Server vertraut jeder fremden Webseite samt Anmeldung",
+      "asset": "benni.tech:443",
+      "evidence": "GET https://benni.tech/ mit `Origin: https://nightwatch-probe.invalid` -> HTTP 200, Access-Control-Allow-Origin: https://nightwatch-probe.invalid, Access-Control-Allow-Credentials: true",
+      "confidence": "confirmed",
+      "severity": "high",
+      "why": "Jede beliebige Webseite, die ein angemeldeter Nutzer öffnet, kann in seinem Namen Daten von diesem Server lesen.",
+      "fix_summary": "Nur feste, bekannte Origins erlauben – den Origin-Header nie ungeprüft zurückspiegeln.",
+      "fix_steps": [
+        "In der Anwendung/dem Webserver eine feste Liste erlaubter Origins hinterlegen.",
+        "`Access-Control-Allow-Credentials: true` nur für diese Origins senden.",
+        "Prüfen, ob CORS mit Anmeldedaten überhaupt nötig ist; sonst abschalten."
+      ],
+      "owner_hint": "Webhoster / Webagentur",
+      "verify": "`curl -sI -H 'Origin: https://evil.example' https://benni.tech/` zeigt keinen `Access-Control-Allow-Origin: https://evil.example`.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Web host / web agency",
+          "title": "CORS: server trusts any other website, including logins",
+          "evidence": "GET https://benni.tech/ with `Origin: https://nightwatch-probe.invalid` -> HTTP 200, Access-Control-Allow-Origin: https://nightwatch-probe.invalid, Access-Control-Allow-Credentials: true",
+          "why": "Any website a logged-in user opens can read data from this server in the user's name.",
+          "fix_summary": "Allow only fixed, known origins – never echo the Origin header back unchecked.",
+          "fix_steps": [
+            "Configure a fixed list of allowed origins in the application or web server.",
+            "Send `Access-Control-Allow-Credentials: true` only for those origins.",
+            "Check whether CORS with credentials is needed at all; otherwise turn it off."
+          ],
+          "verify": "`curl -sI -H 'Origin: https://evil.example' https://benni.tech/` shows no `Access-Control-Allow-Origin: https://evil.example`."
+        }
+      },
+      "id": "6f8f5e942c39",
+      "diff": ""
+    },
+    {
+      "check": "nw.cookie_no_secure",
+      "area": "web",
+      "title": "Cookies ohne `Secure`-Attribut auf einer HTTPS-Seite",
+      "asset": "benni.tech:443",
+      "evidence": "GET https://benni.tech/ -> Set-Cookie ohne Secure: PHPSESSID",
+      "confidence": "confirmed",
+      "severity": "medium",
+      "why": "Ohne `Secure` schickt der Browser das Cookie auch über unverschlüsselte Verbindungen mit, wo es mitgelesen werden kann.",
+      "fix_summary": "Alle Cookies mit `Secure` setzen.",
+      "fix_steps": [
+        "In der Anwendung bzw. im Webserver `Secure` für die Cookies PHPSESSID setzen.",
+        "Bei PHP: `session.cookie_secure = 1`; bei Frameworks die Cookie-Option `secure` aktivieren."
+      ],
+      "owner_hint": "Webhoster / Webagentur",
+      "verify": "`curl -sI https://benni.tech/ | grep -i '^set-cookie'` zeigt bei jedem Cookie `Secure`.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Web host / web agency",
+          "title": "Cookies without the `Secure` attribute on an HTTPS site",
+          "evidence": "GET https://benni.tech/ -> Set-Cookie without Secure: PHPSESSID",
+          "why": "Without `Secure` the browser also sends the cookie over unencrypted connections, where it can be read.",
+          "fix_summary": "Set every cookie with `Secure`.",
+          "fix_steps": [
+            "Set `Secure` for the cookies PHPSESSID in the application or web server.",
+            "PHP: `session.cookie_secure = 1`; frameworks: enable the cookie option `secure`."
+          ],
+          "verify": "`curl -sI https://benni.tech/ | grep -i '^set-cookie'` shows `Secure` on every cookie."
+        }
+      },
+      "id": "5ea9459306eb",
+      "diff": ""
+    },
+    {
+      "check": "nw.cookie_no_httponly",
+      "area": "web",
+      "title": "Sitzungs-Cookie ohne `HttpOnly`",
+      "asset": "benni.tech:443",
+      "evidence": "GET https://benni.tech/ -> Set-Cookie ohne HttpOnly: PHPSESSID",
+      "confidence": "confirmed",
+      "severity": "medium",
+      "why": "Ein Skript-Fehler auf der Seite (XSS) reicht, um das Anmelde-Cookie auszulesen und die Sitzung zu übernehmen.",
+      "fix_summary": "Sitzungs-/Anmelde-Cookies mit `HttpOnly` setzen.",
+      "fix_steps": [
+        "`HttpOnly` für PHPSESSID setzen.",
+        "Bei PHP: `session.cookie_httponly = 1`."
+      ],
+      "owner_hint": "Webhoster / Webagentur",
+      "verify": "`curl -sI https://benni.tech/ | grep -i '^set-cookie'` zeigt bei PHPSESSID `HttpOnly`.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Web host / web agency",
+          "title": "Session cookie without `HttpOnly`",
+          "evidence": "GET https://benni.tech/ -> Set-Cookie without HttpOnly: PHPSESSID",
+          "why": "One script flaw on the site (XSS) is enough to read the login cookie and take over the session.",
+          "fix_summary": "Set session/login cookies with `HttpOnly`.",
+          "fix_steps": [
+            "Set `HttpOnly` for PHPSESSID.",
+            "PHP: `session.cookie_httponly = 1`."
+          ],
+          "verify": "`curl -sI https://benni.tech/ | grep -i '^set-cookie'` shows `HttpOnly` on PHPSESSID."
+        }
+      },
+      "id": "769125c43686",
+      "diff": ""
+    },
+    {
+      "check": "nw.cookie_no_samesite",
+      "area": "web",
+      "title": "Cookies ohne `SameSite`-Attribut",
+      "asset": "benni.tech:443",
+      "evidence": "GET https://benni.tech/ -> Set-Cookie ohne SameSite: PHPSESSID",
+      "confidence": "confirmed",
+      "severity": "low",
+      "why": "`SameSite` ist ein einfacher Schutz gegen untergeschobene Anfragen von fremden Seiten (CSRF).",
+      "fix_summary": "`SameSite=Lax` (oder `Strict`) ausdrücklich setzen.",
+      "fix_steps": [
+        "`SameSite=Lax` für PHPSESSID setzen.",
+        "Danach Anmeldung und Formulare einmal durchtesten."
+      ],
+      "owner_hint": "Webhoster / Webagentur",
+      "verify": "`curl -sI https://benni.tech/ | grep -i '^set-cookie'` zeigt bei jedem Cookie `SameSite=`.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Web host / web agency",
+          "title": "Cookies without the `SameSite` attribute",
+          "evidence": "GET https://benni.tech/ -> Set-Cookie without SameSite: PHPSESSID",
+          "why": "`SameSite` is a simple protection against forged requests from other sites (CSRF).",
+          "fix_summary": "Set `SameSite=Lax` (or `Strict`) explicitly.",
+          "fix_steps": [
+            "Set `SameSite=Lax` for PHPSESSID.",
+            "Test login and forms once afterwards."
+          ],
+          "verify": "`curl -sI https://benni.tech/ | grep -i '^set-cookie'` shows `SameSite=` on every cookie."
+        }
+      },
+      "id": "9a095092a78d",
+      "diff": ""
+    },
+    {
+      "check": "mail.dkim_not_found",
+      "area": "mail",
+      "title": "Kein DKIM-Schlüssel unter gängigen Selektoren gefunden",
+      "asset": "benni.tech",
+      "evidence": "DNS TXT <selektor>._domainkey.benni.tech: kein DKIM-Schlüssel für 21 gängige Selektoren (default, dkim, mail, selector1, selector2, google, …). Der echte Selektor ist nur im Header einer versendeten Mail sichtbar.",
+      "confidence": "likely",
+      "severity": "low",
+      "why": "Ohne DKIM-Signatur können Empfänger nicht prüfen, ob eine Mail unverändert von der Firma stammt; DMARC hängt dann allein an SPF.",
+      "fix_summary": "DKIM beim Mail-Anbieter aktivieren und den öffentlichen Schlüssel im DNS veröffentlichen.",
+      "fix_steps": [
+        "Im Mail-Anbieter/Mailserver DKIM-Signierung aktivieren.",
+        "Den angezeigten TXT- oder CNAME-Eintrag `<selektor>._domainkey.benni.tech` im DNS anlegen.",
+        "Eine Testmail an ein externes Postfach senden und im Header `dkim=pass` prüfen."
+      ],
+      "owner_hint": "Mail-Admin / DNS-Verwalter",
+      "verify": "Header einer an ein externes Postfach gesendeten Mail zeigt `dkim=pass header.d=benni.tech`.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Mail admin / DNS manager",
+          "title": "No DKIM key found under common selectors",
+          "evidence": "DNS TXT <selector>._domainkey.benni.tech: no DKIM key for 21 common selectors (default, dkim, mail, selector1, selector2, google, …). The real selector is only visible in the header of a sent mail.",
+          "why": "Without a DKIM signature, receivers cannot check that a mail came unchanged from the company; DMARC then relies on SPF alone.",
+          "fix_summary": "Turn on DKIM at the mail provider and publish the public key in DNS.",
+          "fix_steps": [
+            "Turn on DKIM signing in the mail provider / mail server.",
+            "Create the TXT or CNAME record `<selector>._domainkey.benni.tech` it shows in DNS.",
+            "Send a test mail to an outside mailbox and check the header for `dkim=pass`."
+          ],
+          "verify": "The header of a mail sent to an outside mailbox shows `dkim=pass header.d=benni.tech`."
+        }
+      },
+      "id": "b967dd15c78e",
+      "diff": ""
+    },
+    {
+      "check": "nw.security_txt_expired",
+      "area": "web",
+      "title": "security.txt ist abgelaufen",
+      "asset": "benni.tech",
+      "evidence": "GET https://benni.tech/.well-known/security.txt -> Expires: 2020-01-01T00:00:00Z",
+      "confidence": "confirmed",
+      "severity": "medium",
+      "why": "Eine abgelaufene Datei gilt als veraltet; Melder können den Kontaktdaten nicht trauen.",
+      "fix_summary": "Inhalt prüfen und `Expires` auf ein Datum innerhalb des nächsten Jahres setzen.",
+      "fix_steps": [
+        "Kontaktadressen in der Datei prüfen.",
+        "`Expires:` auf ein Datum in max. 12 Monaten setzen.",
+        "Erinnerung vor dem nächsten Ablauf einrichten."
+      ],
+      "owner_hint": "Webhoster / Webagentur",
+      "verify": "`curl -s https://benni.tech/.well-known/security.txt` zeigt ein `Expires:` in der Zukunft.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Web host / web agency",
+          "title": "security.txt has expired",
+          "evidence": "GET https://benni.tech/.well-known/security.txt -> Expires: 2020-01-01T00:00:00Z",
+          "why": "An expired file counts as stale; reporters cannot trust the contact details.",
+          "fix_summary": "Review the content and set `Expires` to a date within the next year.",
+          "fix_steps": [
+            "Check the contact addresses in the file.",
+            "Set `Expires:` to a date at most 12 months ahead.",
+            "Add a reminder before the next expiry."
+          ],
+          "verify": "`curl -s https://benni.tech/.well-known/security.txt` shows an `Expires:` date in the future."
+        }
+      },
+      "id": "445d587b9ad4",
+      "diff": ""
+    },
+    {
+      "check": "nw.security_txt_no_contact",
+      "area": "web",
+      "title": "security.txt enthält keinen Kontakt",
+      "asset": "benni.tech",
+      "evidence": "GET https://benni.tech/.well-known/security.txt -> Datei ohne `Contact:`-Feld (Felder: expires)",
+      "confidence": "confirmed",
+      "severity": "medium",
+      "why": "Ohne `Contact` erfüllt die Datei ihren einzigen Zweck nicht.",
+      "fix_summary": "Mindestens eine `Contact:`-Zeile (mailto: oder https:) eintragen.",
+      "fix_steps": [
+        "`Contact: mailto:security@<domain>` ergänzen.",
+        "Postfach regelmäßig lesen lassen."
+      ],
+      "owner_hint": "Webhoster / Webagentur",
+      "verify": "`curl -s https://benni.tech/.well-known/security.txt | grep -i '^Contact:'` liefert eine Zeile.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Web host / web agency",
+          "title": "security.txt has no contact",
+          "evidence": "GET https://benni.tech/.well-known/security.txt -> file without a `Contact:` field (fields: expires)",
+          "why": "Without `Contact` the file does not serve its only purpose.",
+          "fix_summary": "Add at least one `Contact:` line (mailto: or https:).",
+          "fix_steps": [
+            "Add `Contact: mailto:security@<domain>`.",
+            "Make sure the mailbox is read regularly."
+          ],
+          "verify": "`curl -s https://benni.tech/.well-known/security.txt | grep -i '^Contact:'` prints a line."
+        }
+      },
+      "id": "c9f07cd10efb",
+      "diff": ""
+    },
+    {
+      "check": "nw.hsts_not_preloaded",
+      "area": "web",
+      "title": "Domain steht nicht auf der HSTS-Preload-Liste der Browser",
+      "asset": "benni.tech",
+      "evidence": "GET https://benni.tech/ -> Strict-Transport-Security: max-age=31536000; benni.tech nicht in der Chromium-Preload-Liste",
+      "confidence": "confirmed",
+      "severity": "low",
+      "why": "Beim allerersten Besuch (oder nach Ablauf von max-age) kann ein Angreifer die Verbindung noch auf HTTP umlenken; die Preload-Liste schließt diese Lücke im Browser selbst.",
+      "fix_summary": "HSTS-Header auf Preload-Niveau bringen und die Domain auf hstspreload.org eintragen.",
+      "fix_steps": [
+        "Sicherstellen, dass alle Subdomains HTTPS können.",
+        "Header `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload` setzen.",
+        "`benni.tech` auf https://hstspreload.org/ einreichen."
+      ],
+      "owner_hint": "Webhoster / Webagentur",
+      "verify": "https://hstspreload.org/?domain=benni.tech zeigt „preloaded“ bzw. „pending“.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Web host / web agency",
+          "title": "Domain is not on the browsers' HSTS preload list",
+          "evidence": "GET https://benni.tech/ -> Strict-Transport-Security: max-age=31536000; benni.tech not on the Chromium preload list",
+          "why": "On the very first visit (or after max-age runs out) an attacker can still redirect the connection to HTTP; the preload list closes that gap inside the browser itself.",
+          "fix_summary": "Bring the HSTS header to preload level and submit the domain at hstspreload.org.",
+          "fix_steps": [
+            "Make sure every subdomain supports HTTPS.",
+            "Set `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`.",
+            "Submit `benni.tech` at https://hstspreload.org/."
+          ],
+          "verify": "https://hstspreload.org/?domain=benni.tech shows \"preloaded\" or \"pending\"."
+        }
+      },
+      "id": "c2d9bd78d2ac",
+      "diff": ""
+    },
+    {
+      "check": "nw.caa_missing",
+      "area": "certificates",
+      "title": "Kein CAA-Eintrag – jede Zertifizierungsstelle darf Zertifikate ausstellen",
+      "asset": "benni.tech",
+      "evidence": "DNS CAA benni.tech -> keine Einträge",
+      "confidence": "confirmed",
+      "severity": "low",
+      "why": "Ein CAA-Eintrag begrenzt, welche Zertifizierungsstellen Zertifikate für die Domain ausstellen dürfen – ein günstiger Schutz gegen fehlerhaft oder betrügerisch ausgestellte Zertifikate.",
+      "fix_summary": "CAA-Eintrag für die tatsächlich genutzte Zertifizierungsstelle setzen.",
+      "fix_steps": [
+        "Herausfinden, welche Zertifizierungsstelle(n) genutzt werden (z. B. Let's Encrypt).",
+        "DNS-Eintrag `benni.tech. CAA 0 issue \"letsencrypt.org\"` (bzw. passende CA) anlegen.",
+        "Optional `benni.tech. CAA 0 iodef \"mailto:security@benni.tech\"` für Meldungen."
+      ],
+      "owner_hint": "DNS-Verwalter",
+      "verify": "`dig +short CAA benni.tech` zeigt den Eintrag.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "DNS manager",
+          "title": "No CAA record – any certificate authority may issue certificates",
+          "evidence": "DNS CAA benni.tech -> no records",
+          "why": "A CAA record limits which certificate authorities may issue certificates for the domain – cheap protection against mistakenly or fraudulently issued certificates.",
+          "fix_summary": "Set a CAA record for the certificate authority actually in use.",
+          "fix_steps": [
+            "Find out which certificate authority (or authorities) is used (e.g. Let's Encrypt).",
+            "Add the DNS record `benni.tech. CAA 0 issue \"letsencrypt.org\"` (or the matching CA).",
+            "Optionally add `benni.tech. CAA 0 iodef \"mailto:security@benni.tech\"` for reports."
+          ],
+          "verify": "`dig +short CAA benni.tech` shows the record."
+        }
+      },
+      "id": "913bf093d526",
+      "diff": ""
+    },
+    {
+      "check": "nw.mta_sts_missing",
+      "area": "mail",
+      "title": "Kein MTA-STS – eingehende Mails können unverschlüsselt umgeleitet werden",
+      "asset": "benni.tech",
+      "evidence": "MX: 10 mx.example.net; kein TXT-Eintrag `_mta-sts.benni.tech`",
+      "confidence": "confirmed",
+      "severity": "low",
+      "why": "Ohne MTA-STS können Angreifer im Netz die Verschlüsselung zwischen Mailservern abschalten und eingehende Mails mitlesen.",
+      "fix_summary": "MTA-STS einrichten: Richtliniendatei auf mta-sts.<domain> plus TXT-Eintrag.",
+      "fix_steps": [
+        "Unter `https://mta-sts.benni.tech/.well-known/mta-sts.txt` eine Datei mit `version: STSv1`, `mode: testing`, je MX eine `mx:`-Zeile und `max_age: 604800` veröffentlichen.",
+        "TXT-Eintrag `_mta-sts.benni.tech` = `v=STSv1; id=<Datum>` anlegen.",
+        "Nach einigen Wochen ohne Fehlerberichte auf `mode: enforce` umstellen."
+      ],
+      "owner_hint": "Mail-Admin / DNS-Verwalter",
+      "verify": "`curl -s https://mta-sts.benni.tech/.well-known/mta-sts.txt` zeigt `version: STSv1`.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Mail admin / DNS manager",
+          "title": "No MTA-STS – incoming mail can be downgraded to unencrypted",
+          "evidence": "MX: 10 mx.example.net; no TXT record `_mta-sts.benni.tech`",
+          "why": "Without MTA-STS an attacker on the network can strip the encryption between mail servers and read incoming mail.",
+          "fix_summary": "Set up MTA-STS: policy file on mta-sts.<domain> plus a TXT record.",
+          "fix_steps": [
+            "Publish a file at `https://mta-sts.benni.tech/.well-known/mta-sts.txt` with `version: STSv1`, `mode: testing`, one `mx:` line per MX and `max_age: 604800`.",
+            "Add the TXT record `_mta-sts.benni.tech` = `v=STSv1; id=<date>`.",
+            "After a few weeks without failure reports switch to `mode: enforce`."
+          ],
+          "verify": "`curl -s https://mta-sts.benni.tech/.well-known/mta-sts.txt` shows `version: STSv1`."
+        }
+      },
+      "id": "439fee159df7",
+      "diff": ""
+    },
+    {
+      "check": "nw.tls_rpt_missing",
+      "area": "mail",
+      "title": "Kein TLS-Reporting (TLS-RPT) für eingehende Mails",
+      "asset": "benni.tech",
+      "evidence": "DNS TXT _smtp._tls.benni.tech -> kein `v=TLSRPTv1`-Eintrag",
+      "confidence": "confirmed",
+      "severity": "low",
+      "why": "Ohne TLS-RPT erfahren Sie nicht, wenn andere Mailserver Ihre Server nicht verschlüsselt erreichen.",
+      "fix_summary": "TXT-Eintrag für TLS-Berichte an ein Postfach anlegen.",
+      "fix_steps": [
+        "TXT-Eintrag `_smtp._tls.benni.tech` = `v=TLSRPTv1; rua=mailto:tls-reports@benni.tech` anlegen.",
+        "Postfach anlegen oder einen Auswertungsdienst eintragen."
+      ],
+      "owner_hint": "Mail-Admin / DNS-Verwalter",
+      "verify": "`dig +short TXT _smtp._tls.benni.tech` zeigt `v=TLSRPTv1`.",
+      "exploited_in_wild": false,
+      "epss": null,
+      "cvss": null,
+      "cves": [],
+      "remote_access": false,
+      "product": null,
+      "i18n": {
+        "en": {
+          "owner_hint": "Mail admin / DNS manager",
+          "title": "No TLS reporting (TLS-RPT) for incoming mail",
+          "evidence": "DNS TXT _smtp._tls.benni.tech -> no `v=TLSRPTv1` record",
+          "why": "Without TLS-RPT you do not learn when other mail servers cannot reach yours encrypted.",
+          "fix_summary": "Add a TXT record that sends TLS reports to a mailbox.",
+          "fix_steps": [
+            "Add the TXT record `_smtp._tls.benni.tech` = `v=TLSRPTv1; rua=mailto:tls-reports@benni.tech`.",
+            "Create the mailbox or enter a reporting service."
+          ],
+          "verify": "`dig +short TXT _smtp._tls.benni.tech` shows `v=TLSRPTv1`."
+        }
+      },
+      "id": "b3ffcc96af1c",
+      "diff": ""
+    },
+    {
+      "check": "vuln.banner_cve",
+      "area": "vulnerabilities",
+      "title": "Wahrscheinlich verwundbare Version: nginx 1.0",
+      "asset": "benni.tech:443",
+      "evidence": "Server: nginx/1.0",
+      "confidence": "likely",
+      "severity": "high",
+      "why": "w",
+      "fix_summary": "s",
+      "fix_steps": [
+        "a"
+      ],
+      "owner_hint": "o",
+      "verify": "v",
+      "exploited_in_wild": false,
+      "epss": 0.12345,
+      "cvss": 7.5,
+      "cves": [
+        "CVE-2021-23017"
+      ],
+      "remote_access": false,
+      "product": "nginx 1.0",
+      "i18n": {
+        "en": {
+          "title": "Likely vulnerable version: nginx 1.0",
+          "evidence": "Server: nginx/1.0",
+          "why": "w",
+          "fix_summary": "s",
+          "fix_steps": [
+            "a"
+          ],
+          "owner_hint": "o",
+          "verify": "v"
+        }
+      },
+      "id": "5d0910062d28",
+      "diff": ""
+    }
+  ],
+  "probes": 27,
+  "skipped_private": [],
+  "coverage": {
+    "testssl.sh": [
+      {
+        "target": "benni.tech:443",
+        "tool": "testssl.sh",
+        "error": "not_installed"
+      }
+    ],
+    "ssh-audit": [],
+    "headers": [
+      {
+        "target": "benni.tech:443",
+        "tool": "headers",
+        "findings": 1
+      }
+    ],
+    "dns": [
+      {
+        "target": "benni.tech",
+        "tool": "dns",
+        "dkim_selectors": [],
+        "cname_checked": 0,
+        "findings": 1
+      }
+    ],
+    "exposed-paths": [
+      {
+        "target": "benni.tech:443",
+        "tool": "exposed-paths",
+        "requests": 18,
+        "findings": 0,
+        "paths": 16,
+        "unanswered": 0
+      }
+    ],
+    "security.txt": [
+      {
+        "target": "benni.tech",
+        "tool": "security.txt",
+        "present": true,
+        "findings": 2
+      }
+    ],
+    "hsts-preload": [
+      {
+        "target": "benni.tech",
+        "tool": "hsts-preload",
+        "preloaded": false,
+        "hsts_header": true,
+        "findings": 1
+      }
+    ],
+    "caa": [
+      {
+        "target": "benni.tech",
+        "tool": "caa",
+        "records": 0,
+        "findings": 1
+      }
+    ],
+    "cookies": [
+      {
+        "target": "benni.tech:443",
+        "tool": "cookies",
+        "findings": 3,
+        "cookies": 1
+      }
+    ],
+    "cors": [
+      {
+        "target": "benni.tech:443",
+        "tool": "cors",
+        "requests": 1,
+        "findings": 1
+      }
+    ],
+    "mixed-content": [
+      {
+        "target": "benni.tech:443",
+        "tool": "mixed-content",
+        "findings": 2,
+        "truncated": false
+      }
+    ],
+    "mta-sts": [
+      {
+        "target": "benni.tech",
+        "tool": "mta-sts",
+        "requests": 0,
+        "mode": null,
+        "findings": 2
+      }
+    ]
+  },
+  "not_scanned": [],
+  "tools": {
+    "testssl.sh": null,
+    "ssh-audit": null,
+    "subfinder": null
+  },
+  "inventory": {
+    "hosts": 1,
+    "services": 2
+  },
+  "data_sources": {
+    "kev": {
+      "date": "2026-12-18"
+    }
+  },
+  "requests_log": [
+    {
+      "method": "GET",
+      "url": "http://benni.tech/",
+      "status": 301,
+      "bytes": 0,
+      "ms": 0
+    },
+    {
+      "method": "GET",
+      "url": "https://benni.tech/",
+      "status": 200,
+      "bytes": 130,
+      "ms": 0
+    },
+    {
+      "method": "GET",
+      "url": "https://benni.tech/",
+      "status": 200,
+      "bytes": 0,
+      "headers": {
+        "Origin": "https://nightwatch-probe.invalid"
+      },
+      "ms": 0
+    },
+    {
+      "method": "GET",
+      "url": "https://benni.tech/wp-login.php",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "GET",
+      "url": "https://benni.tech/administrator/",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "GET",
+      "url": "https://benni.tech/phpmyadmin/",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "GET",
+      "url": "https://benni.tech/admin/",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "GET",
+      "url": "https://benni.tech/nightwatch-68d5fe2c90c5-404",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "GET",
+      "url": "https://benni.tech/.nightwatch-68d5fe2c90c5",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/.git/",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/.git/HEAD",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/.git/config",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/.env",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/backup.sql",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/backup.zip",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/dump.sql",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/wp-config.php.bak",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/wp-config.php~",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/admin/",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/.svn/",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/.hg/",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/server-status",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/phpinfo.php",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/.DS_Store",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "HEAD",
+      "url": "https://benni.tech/web.config.bak",
+      "status": 404,
+      "bytes": 9,
+      "ms": 0
+    },
+    {
+      "method": "TLS",
+      "url": "benni.tech:443",
+      "status": "valid",
+      "bytes": 0,
+      "ms": 0
+    },
+    {
+      "method": "GET",
+      "url": "https://benni.tech/.well-known/security.txt",
+      "status": 200,
+      "bytes": 30,
+      "ms": 0
+    }
+  ]
+}
