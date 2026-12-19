@@ -1,8 +1,9 @@
 """Stage 2 – light, non-intrusive scan of discovered assets.
 
 Only TCP connects, reading what a service volunteers on connect, TLS
-handshakes, a handful of harmless GET requests, and the Tier 1 tools in
-nightwatch/checks (testssl.sh, ssh-audit, header probe, DNS hygiene). No payloads, no logins,
+handshakes, a handful of harmless GET requests, the Tier 1 tools in
+nightwatch/checks (testssl.sh, ssh-audit, header probe, DNS hygiene) and the
+Tier 2 exposed-path probe (fixed list of 16 paths, capped per host). No payloads, no logins,
 no brute force, no fuzzing. Every probe goes through net.Prober (scope gate,
 rate limit, scanner user agent).
 """
@@ -10,16 +11,27 @@ from __future__ import annotations
 
 import re
 import ssl
-from datetime import datetime, timezone
+import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
-from .config import Config, Consent, ip_probe_allowed
-from .model import CONFIRMED, LIKELY, Finding
-from .net import Prober
+from .checks.caa import run_caa
+from .checks.cookies import cookie_findings
+from .checks.cors import run_cors
 from .checks.dns_hygiene import DohResolver, check_dns, mail_findings
+from .checks.exposed_paths import DEFAULT_MAX_REQUESTS as EXPOSED_MAX
+from .checks.exposed_paths import probe_exposed_paths
 from .checks.headers import header_findings
-from .checks.ssh import PINNED as SSH_AUDIT_PINNED, run_ssh_audit
+from .checks.hsts_preload import run_hsts_preload
+from .checks.mixed_content import LANDING_BYTES, mixed_content_findings
+from .checks.mta_sts import run_mta_sts
+from .checks.security_txt import run_security_txt
+from .checks.ssh import PINNED as SSH_AUDIT_PINNED
+from .checks.ssh import run_ssh_audit
 from .checks.tls import run_testssl, testssl_version
+from .config import Config, Consent, NotAllowed, ip_probe_allowed
+from .model import CONFIRMED, Finding
+from .net import Prober
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -55,16 +67,11 @@ PORTS_EN = {
     27017: ("MongoDB", "Database/firewall admin"),
 }
 BANNER_PORTS = {21, 22, 25}
-SENSITIVE_PATHS = {
-    "/.git/HEAD": (re.compile(rb"^ref: refs/"), "Git-Repository"),
-    "/.env": (re.compile(rb"(?m)^[A-Z_]{3,}=\S"), "Umgebungsdatei (.env)"),
-}
-SENSITIVE_EN = {"/.git/HEAD": "Git repository", "/.env": "Environment file (.env)"}
 ADMIN_PATHS = ("/wp-login.php", "/administrator/", "/phpmyadmin/", "/admin/")
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def _remote_finding(host, port, label, owner, banner, product):
@@ -133,11 +140,13 @@ def scan_ports(p: Prober, host: str, ip: str) -> list[dict]:
 def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding], dict]:
     base = f"{scheme}://{host}" + ("" if port in (80, 443) else f":{port}")
     out: list[Finding] = []
-    r = p.http_get(base + "/")
+    r = p.http_get(base + "/", max_bytes=LANDING_BYTES if scheme == "https" else 4096)
     if r is None:
         return out, {}
     hdr = r["headers"]
-    info = {"url": base + "/", "status": r["status"], "server": hdr.get("server", "")}
+    info = {"url": base + "/", "status": r["status"], "server": hdr.get("server", ""),
+            "hsts": hdr.get("strict-transport-security")}
+    cookies = list(r.get("set_cookies") or [])
     # Only a 2xx response actually serves page content. Error pages (e.g. 502 from a
     # dead upstream) and redirects are not evidence for these two findings.
     serves_content = 200 <= r["status"] < 300
@@ -165,35 +174,17 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
 
     if serves_content:
         out += header_findings(host, port, base + "/", r["status"], hdr)
+        mixed = mixed_content_findings(host, port, base + "/", r.get("body") or b"")
+        out += mixed
+        info["mixed_content"] = {"target": f"{host}:{port}", "tool": "mixed-content", "findings": len(mixed),
+                                 "truncated": len(r.get("body") or b"") >= LANDING_BYTES}
+    # CORS: one extra GET with a probe Origin per HTTPS endpoint that answered
+    f, info["cors"] = run_cors(p, host, port, base + "/")
+    out += f
 
     prod = _server_product(hdr.get("server", "")) or _server_product(hdr.get("x-powered-by", ""))
     if prod:
         info["product"] = prod
-
-    for path, (rx, label) in SENSITIVE_PATHS.items():
-        rr = p.http_get(base + path, max_bytes=512)
-        if rr and rr["status"] == 200 and rx.search(rr["body"]):
-            out.append(Finding(
-                check="web.sensitive_file", area="web", severity="high", confidence=CONFIRMED,
-                title=f"{label} ist öffentlich abrufbar", asset=f"{host}:{port}",
-                evidence=f"GET {base}{path} -> HTTP 200, Inhalt entspricht einer {label} (Inhalt nicht gespeichert).",
-                why="Solche Dateien enthalten oft Passwörter, Schlüssel oder den Quellcode der Seite.",
-                fix_summary=f"Zugriff auf {path} sperren und enthaltene Zugangsdaten austauschen.",
-                fix_steps=[f"Datei bzw. Verzeichnis {path} vom Webserver entfernen oder per Konfiguration sperren.",
-                           "Alle darin enthaltenen Passwörter und Schlüssel als kompromittiert behandeln und ändern.",
-                           "Deployment so umstellen, dass solche Dateien nicht mehr auf den Server gelangen."],
-                owner_hint="Webagentur / Entwickler",
-                verify=f"`curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` liefert 403 oder 404.",
-                i18n={"en": dict(
-                    title=f"{SENSITIVE_EN[path]} is publicly downloadable",
-                    evidence=f"GET {base}{path} -> HTTP 200, content matches a {SENSITIVE_EN[path].lower()} (content not stored).",
-                    why="Such files often contain passwords, keys or the site's source code.",
-                    fix_summary=f"Block access to {path} and replace any credentials it contains.",
-                    fix_steps=[f"Remove the file or directory {path} from the web server, or block it in the configuration.",
-                               "Treat every password and key in it as compromised and change them.",
-                               "Change the deployment so such files no longer reach the server."],
-                    owner_hint="Web agency / developer",
-                    verify=f"`curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` returns 403 or 404.")}))
 
     for path in ADMIN_PATHS:
         rr = p.http_get(base + path, max_bytes=2048)
@@ -219,7 +210,11 @@ def scan_web(p: Prober, host: str, scheme: str, port: int) -> tuple[list[Finding
                                "Turn on a limit for failed login attempts."],
                     owner_hint="Web agency / web host",
                     verify=f"From an outside IP: `curl -s -o /dev/null -w '%{{http_code}}' {base}{path}` returns 403.")}))
+            cookies += list(rr.get("set_cookies") or [])
             break
+    ck = cookie_findings(host, port, base + "/", cookies, https=True)
+    out += ck
+    info["cookies"] = {"target": f"{host}:{port}", "tool": "cookies", "findings": len(ck), "cookies": len(cookies)}
     return out, info
 
 
@@ -249,8 +244,8 @@ def scan_tls(p: Prober, host: str, ip: str, port: int) -> tuple[list[Finding], d
                 verify=f"`openssl s_client -connect {asset} -servername {host} </dev/null` shows `Verify return code: 0 (ok)`.")}))
     cert = t.get("cert") or {}
     if cert.get("notAfter"):
-        exp = datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), timezone.utc)
-        days = (exp - datetime.now(timezone.utc)).days
+        exp = datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), UTC)
+        days = (exp - datetime.now(UTC)).days
         t["days_left"] = days
         if days < 21:
             out.append(Finding(
@@ -279,13 +274,22 @@ def scan_mail(cfg: Config | None, disc: dict) -> list[Finding]:
     return mail_findings(disc["domain"], dn.get("mx", []), dn.get("txt", []), dn.get("dmarc", []))
 
 
+def path_cap(cfg: Config) -> int:
+    """Exposed-path request cap per host: the config can only lower the hard cap, never raise it."""
+    return min(int(cfg.rate.get("exposed_paths_max_requests", EXPOSED_MAX)), EXPOSED_MAX)
+
+
 def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
     p = Prober(cfg, consent)
     findings: list[Finding] = []
     services: list[dict] = []
     seen_ip: dict[str, list[dict]] = {}
     skipped: list[dict] = []
-    coverage: dict[str, list[dict]] = {"testssl.sh": [], "ssh-audit": [], "headers": [], "dns": []}
+    coverage: dict[str, list[dict]] = {"testssl.sh": [], "ssh-audit": [], "headers": [], "dns": [],
+                                       "exposed-paths": [], "security.txt": [], "hsts-preload": [], "caa": [],
+                                       "cookies": [], "cors": [], "mixed-content": [], "mta-sts": []}
+    sectxt_endpoints: dict[str, str] = {}
+    apex_hsts: str | None = None
     sf = (disc.get("sources") or {}).get("subfinder_status")
     if sf:
         coverage["subfinder"] = [sf]
@@ -313,11 +317,20 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
                     findings += f
                     coverage["ssh-audit"].append(st)
         open_ports = {o["port"] for o in seen_ip[ip]}
+        web_ok: dict[int, str] = {}
         for port, scheme in ((80, "http"), (443, "https"), (8080, "http"), (8443, "https")):
             if port in open_ports:
                 f, info = scan_web(p, host, scheme, port)
                 findings += f
+                if info:
+                    web_ok[port] = scheme
                 if scheme == "https":
+                    for k in ("cookies", "cors", "mixed-content"):
+                        row = info.get(k.replace("-", "_"))
+                        if row:
+                            coverage[k].append(row)
+                    if host == consent.domain and port == 443 and info.get("hsts"):
+                        apex_hsts = info["hsts"]
                     coverage["headers"].append({"target": f"{host}:{port}", "tool": "headers",
                                                 "findings": sum(x.check.startswith("web.headers") for x in f)}
                                                if 200 <= info.get("status", 0) < 300 else
@@ -327,6 +340,15 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
                     services.append({"host": host, "ip": ip, "port": port, "service": "Webserver",
                                      "owner_hint": "Webhoster", "owner_hint_en": "Web host",
                                      "banner": info.get("server", ""), "product": info["product"]})
+        # Tier 2 exposed-path probe: once per host, on its first answering web endpoint
+        # (HTTPS preferred), so the request budget is per host, not per port.
+        for port in (443, 8443, 80, 8080):
+            if port in web_ok:
+                f, st = probe_exposed_paths(p, host, web_ok[port], port, path_cap(cfg))
+                findings += f
+                coverage["exposed-paths"].append(st)
+                sectxt_endpoints[host] = f"{web_ok[port]}://{host}" + ("" if port in (80, 443) else f":{port}")
+                break
         for port in (443, 8443):
             if port in open_ports:
                 f, _ = scan_tls(p, host, ip, port)
@@ -334,12 +356,44 @@ def scan(cfg: Config, consent: Consent, disc: dict, resolver=None) -> dict:
                 f, st = run_testssl(p, cfg, host, ip, port)
                 findings += f
                 coverage["testssl.sh"].append(st)
-    f, st = check_dns(consent, disc, resolver or DohResolver(cfg.user_agent))
+    resolver = resolver or DohResolver(cfg.user_agent)
+    f, st = check_dns(consent, disc, resolver)
     findings += f
     coverage["dns"].append(st)
+    findings += depth_checks(cfg, consent, disc, p, resolver, sectxt_endpoints, apex_hsts, coverage)
     # de-duplicate by id
     uniq = {f.id: f for f in findings}
     tools = {"testssl.sh": testssl_version() if any("error" not in c for c in coverage["testssl.sh"]) else None,
              "ssh-audit": SSH_AUDIT_PINNED if any("error" not in c for c in coverage["ssh-audit"]) else None}
     return {"findings": list(uniq.values()), "services": services, "probes": p.count,
-            "skipped_private": skipped, "tools": tools, "coverage": coverage}
+            "skipped_private": skipped, "tools": tools, "coverage": coverage, "requests_log": p.log}
+
+
+def depth_checks(cfg: Config, consent: Consent, disc: dict, p: Prober, resolver, sectxt_endpoints: dict[str, str],
+                 apex_hsts: str | None, coverage: dict) -> list[Finding]:
+    """Domain-level depth checks (BEN-57): security.txt, HSTS preload, CAA, MTA-STS/TLS-RPT.
+    Per-endpoint ones (cookies, CORS, mixed content) run inside scan_web.
+
+    A crash in one check becomes `error: internal_error` on its coverage row (never a silent pass,
+    never a failed run). NotAllowed always propagates: the scope gate is not an error to swallow.
+    """
+    out: list[Finding] = []
+    domain = consent.domain
+    mx = (disc.get("dns") or {}).get("mx") or []
+    jobs = [
+        ("security.txt", lambda: run_security_txt(p, domain, sectxt_endpoints) if sectxt_endpoints else ([], [])),
+        ("hsts-preload", lambda: run_hsts_preload(cfg.paths.get("cache_dir", "cache"), cfg.user_agent, domain, apex_hsts)),
+        ("caa", lambda: run_caa(resolver, domain)),
+        ("mta-sts", lambda: run_mta_sts(p, resolver, domain, mx)),
+    ]
+    for tool, job in jobs:
+        try:
+            f, st = job()
+        except NotAllowed:
+            raise
+        except Exception as e:  # noqa: BLE001 - reported on the coverage row, see docstring
+            print(f"nightwatch: internal error in {tool} check: {e!r}", file=sys.stderr)
+            f, st = [], {"target": domain, "tool": tool, "error": "internal_error"}
+        out += f
+        coverage[tool] += st if isinstance(st, list) else [st]
+    return out

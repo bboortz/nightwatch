@@ -34,6 +34,7 @@ class Finding:
     product: str | None = None   # banner product/version for enrichment, e.g. "OpenSSH 8.2p1"
     i18n: dict = field(default_factory=dict)  # {"en": {"title": ..., "why": ..., ...}} overrides per language
     id: str = ""
+    diff: str = ""               # NEW | UNCHANGED | CHANGED vs. the previous run ("" = no previous run)
 
     def __post_init__(self):
         if self.confidence not in (CONFIRMED, LIKELY):

@@ -1,0 +1,42 @@
+# Copy to .github/workflows/nightwatch.yml in the repository that owns the domain.
+#
+# Requirements in that repository:
+#   * config/local.toml with your [scanner] contact and an [[allowlist]] entry for the domain
+#     (with granted_by / granted_on / contact / reference). nightwatch refuses everything else.
+#   * scope.yml with `domain: example.de` (or replace the yq call with the literal domain).
+#
+# Alerts appear under Security -> Code scanning, category "nightwatch", next to CodeQL.
+# Checks that could not run are reported as tool execution notifications, not as "no findings".
+name: nightwatch exposure check
+
+on:
+  schedule: [{ cron: '0 3 * * *' }]
+  workflow_dispatch:
+
+permissions:
+  security-events: write
+  issues: write
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Option A: the single-file release (pin a version and check the sha256 from the release page)
+      - run: |
+          curl -sSfLo nightwatch.pyz https://github.com/bboortz/nightwatch/releases/download/v0.1.0/nightwatch.pyz
+          curl -sSfLo nightwatch.pyz.sha256 https://github.com/bboortz/nightwatch/releases/download/v0.1.0/nightwatch.pyz.sha256
+          sha256sum -c nightwatch.pyz.sha256
+      # Option B (once published on PyPI): pip install nightwatch-scanner  -> then call `nightwatch` directly
+      - run: |
+          python3 nightwatch.pyz --config config/local.toml run "$(yq '.domain' scope.yml)" \
+            --sarif nightwatch.sarif --sarif-anchor scope.yml
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always() && hashFiles('nightwatch.sarif') != ''
+        with:
+          sarif_file: nightwatch.sarif
+          category: nightwatch

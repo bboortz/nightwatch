@@ -32,6 +32,9 @@ class Consent:
     reference: str
     ip_ranges: list[str] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)
+    # subdomains the owner did NOT consent to (e.g. a shop run by a SaaS provider).
+    # Exact names, or "*.sub.example.de" for everything below sub.example.de.
+    exclude_hosts: list[str] = field(default_factory=list)
 
     def networks(self):
         return [ipaddress.ip_network(r, strict=False) for r in self.ip_ranges]
@@ -62,8 +65,25 @@ def normalize_domain(domain: str) -> str:
     return d
 
 
+def config_path(path: str | os.PathLike | None = None) -> Path:
+    """Which config file to load.
+
+    Order: explicit `--config`, `$NIGHTWATCH_CONFIG`, `./config/local.toml`, `./config/nightwatch.toml`,
+    then the file next to a source checkout. An installed package (pip, zipapp, Docker) has no
+    bundled config with consent entries, so the working directory is checked first.
+    """
+    if path or os.environ.get("NIGHTWATCH_CONFIG"):
+        return Path(path or os.environ["NIGHTWATCH_CONFIG"])
+    for cand in (Path("config/local.toml"), Path("config/nightwatch.toml"), DEFAULT_CONFIG):
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(
+        "no config file found: pass --config, set NIGHTWATCH_CONFIG, or create ./config/local.toml "
+        "(template: https://github.com/bboortz/nightwatch/blob/main/config/nightwatch.toml)")
+
+
 def load_config(path: str | os.PathLike | None = None) -> Config:
-    p = Path(path or os.environ.get("NIGHTWATCH_CONFIG") or DEFAULT_CONFIG)
+    p = config_path(path)
     with open(p, "rb") as fh:
         raw = tomllib.load(fh)
 
@@ -89,6 +109,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
             reference=str(entry["reference"]),
             ip_ranges=list(entry.get("ip_ranges", [])),
             checks=list(entry.get("checks", [])),
+            exclude_hosts=[str(h).strip().lower().rstrip(".") for h in entry.get("exclude_hosts", [])],
         )
         c.networks()  # validate ranges early
         allow[dom] = c
@@ -143,13 +164,32 @@ def require_allowed(cfg: Config, domain: str) -> Consent:
     return consent
 
 
+def under_domain(consent: Consent, host: str) -> bool:
+    """True if `host` is the consented (registrable) domain or a name below it."""
+    h = (host or "").strip().lower().rstrip(".")
+    return h == consent.domain or h.endswith("." + consent.domain)
+
+
+def host_excluded(consent: Consent, host: str) -> bool:
+    """True if the allowlist entry explicitly excludes `host` (`exclude_hosts`)."""
+    h = (host or "").strip().lower().rstrip(".")
+    for x in consent.exclude_hosts:
+        if x.startswith("*."):
+            if h == x[2:] or h.endswith(x[1:]):
+                return True
+        elif h == x:
+            return True
+    return False
+
+
 def host_in_scope(consent: Consent, host: str) -> bool:
-    """True if `host` is the consented domain, a subdomain of it, or an IP in a consented range."""
+    """True if `host` is the consented domain or a subdomain of it that is not excluded,
+    or an IP in a consented range."""
     h = (host or "").strip().lower().rstrip(".")
     try:
         ip = ipaddress.ip_address(h)
     except ValueError:
-        return h == consent.domain or h.endswith("." + consent.domain)
+        return under_domain(consent, h) and not host_excluded(consent, h)
     return any(ip in n for n in consent.networks())
 
 

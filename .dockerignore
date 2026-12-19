@@ -1,0 +1,16 @@
+.git
+.github
+.tools
+.claude
+**/__pycache__
+**/*.pyc
+config/local.toml
+data
+cache
+out
+dist
+build
+*.egg-info
+samples
+tests
+docs
