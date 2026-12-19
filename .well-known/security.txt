@@ -1,0 +1,9 @@
+# Security contact for the nightwatch project (RFC 9116).
+# Serve from GitHub Pages at https://bboortz.github.io/nightwatch/.well-known/security.txt
+# Note: GitHub Pages skips dot-directories unless the site has a .nojekyll file.
+Contact: mailto:bennib@mailbox.org
+Contact: https://github.com/bboortz/nightwatch/security/advisories/new
+Expires: 2027-12-19T00:00:00.000Z
+Preferred-Languages: de, en
+Canonical: https://bboortz.github.io/nightwatch/.well-known/security.txt
+Policy: https://github.com/bboortz/nightwatch/blob/main/SECURITY.md
