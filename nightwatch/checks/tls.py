@@ -236,7 +236,7 @@ def run_testssl(prober, cfg, host: str, ip: str, port: int) -> tuple[list[Findin
         miss.append("dig/host/drill")
     if miss:
         return [], {**status, "error": "missing_deps", "detail": ", ".join(miss)}
-    prober.authorize(host, ip)  # allowlist + public-IP gate, before the first packet
+    prober.authorize(host, ip, tool="testssl.sh")  # allowlist + public-IP gate, before the first packet
     with tempfile.TemporaryDirectory() as d:
         jf = Path(d) / "t.json"
         cmd = ["bash", exe, *ARGS, "--user-agent", cfg.user_agent, "--ip", ip, "--jsonfile", str(jf), f"{host}:{port}"]

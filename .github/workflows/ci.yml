@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      # stdlib only: no pip install before the tests, on purpose
+      - run: python3 -m unittest discover -s tests -v
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "ruff==0.17.8"
+      - run: ruff check nightwatch/ tests/
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: pip install from a fresh venv
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install .
+          cd /tmp && /tmp/venv/bin/nightwatch --version && /tmp/venv/bin/nightwatch --help
+
+  zipapp-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build twice and compare (reproducible)
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          scripts/build_zipapp.sh dist/nightwatch.pyz
+          scripts/build_zipapp.sh /tmp/nightwatch-2.pyz
+          cmp dist/nightwatch.pyz /tmp/nightwatch-2.pyz
+          (cd dist && sha256sum nightwatch.pyz | tee nightwatch.pyz.sha256)
+      - name: Smoke test
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 "$GITHUB_WORKSPACE/dist/nightwatch.pyz" --version
+          mkdir -p config && cp "$GITHUB_WORKSPACE/config/nightwatch.toml" config/local.toml
+          # must refuse a domain outside the allowlist, before any network access
+          set +e; python3 "$GITHUB_WORKSPACE/dist/nightwatch.pyz" run not-allowlisted.example; rc=$?; set -e
+          test "$rc" = 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightwatch.pyz
+          path: |
+            dist/nightwatch.pyz
+            dist/nightwatch.pyz.sha256
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: nightwatch:local
+      - name: Smoke test
+        run: |
+          docker run --rm nightwatch:local --version
+          docker run --rm --entrypoint sh nightwatch:local -c \
+            'command -v subfinder testssl.sh ssh-audit dig hexdump ps && PYTHONPATH=/opt/ssh-audit python3 -c "import ssh_audit" && test "$(id -u)" != 0'
+          mkdir -p "$RUNNER_TEMP/cfg" && cp config/nightwatch.toml "$RUNNER_TEMP/cfg/local.toml"
+          set +e
+          docker run --rm -v "$RUNNER_TEMP/cfg:/app/config:ro" nightwatch:local run not-allowlisted.example
+          rc=$?; set -e
+          test "$rc" = 2

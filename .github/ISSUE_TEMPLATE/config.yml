@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability in nightwatch
+    url: https://github.com/bboortz/nightwatch/security/advisories/new
+    about: Please report security problems privately (see SECURITY.md), not as a public issue.

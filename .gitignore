@@ -6,3 +6,6 @@ data/
 cache/
 out/
 config/local.toml
+dist/
+build/
+*.egg-info/

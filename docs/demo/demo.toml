@@ -1,0 +1,41 @@
+# Demo config for the 40C3 recording. Same scanner/rate settings as config/nightwatch.toml,
+# plus scanme.nmap.org, whose operator explicitly invites scans of that one host:
+# see the permission text on http://scanme.nmap.org/ (re-check it before every recording).
+# Use:  NIGHTWATCH_CONFIG=docs/demo/demo.toml nightwatch run scanme.nmap.org
+
+[scanner]
+name = "nightwatch-exposure-check"
+contact = "bennib@mailbox.org"
+user_agent = "nightwatch-exposure-check/0.1 (+non-intrusive exposure scan; contact: bennib@mailbox.org)"
+
+[rate]
+requests_per_second = 2.0
+max_hosts = 25
+http_timeout = 8
+port_timeout = 2.0
+
+[report]
+languages = ["de", "en"]   # German first for the stage demo
+
+[llm]
+enabled = false
+
+[paths]
+data_dir = "../data"     # paths resolve from the config dir's parent (docs/) -> repo root
+cache_dir = "../cache"
+
+[[allowlist]]
+domain = "benni.tech"
+granted_by = "Benni (Inhaber)"
+granted_on = "2026-12-12"
+contact = "bennib@mailbox.org"
+reference = "Eigene Domain – schriftliche Zustimmung von Benni am 2026-12-12"
+ip_ranges = []
+
+[[allowlist]]
+domain = "scanme.nmap.org"
+granted_by = "Nmap Project (public permission for scanme.nmap.org)"
+granted_on = "2026-12-19"
+contact = "https://nmap.org/"
+reference = "Public consent on http://scanme.nmap.org/ – limited to the host scanme.nmap.org, no other nmap.org names"
+ip_ranges = []
