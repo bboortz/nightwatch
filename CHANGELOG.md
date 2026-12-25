@@ -5,6 +5,10 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Fixed
+
+- `nightwatch delete <domain>` now only removes a folder directly inside `data_dir` and refuses anything else (such as `..`, `.`, an empty name or an absolute path) with exit code 2.
+
 ## [0.1.0] — 2026-12-19
 
 First public release. One domain in, a prioritized, ticket-ready security report out, in English and German.

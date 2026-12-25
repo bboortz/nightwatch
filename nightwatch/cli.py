@@ -119,6 +119,9 @@ def cmd_render(cfg, args) -> int:
 
 def cmd_delete(cfg, args) -> int:
     d = _runs_dir(cfg, args.domain.strip().lower())
+    if d.resolve().parent != Path(cfg.paths["data_dir"]).resolve():
+        print(f"REFUSED: {args.domain!r} is not a domain under {cfg.paths['data_dir']}", file=sys.stderr)
+        return 2
     if d.exists():
         shutil.rmtree(d)
         print(f"Deleted: {d}")

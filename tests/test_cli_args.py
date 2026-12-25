@@ -94,6 +94,20 @@ class CliArgsTest(unittest.TestCase):
         self.assertEqual(len(res), 1)
         self.assertEqual(res[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], "scope.yml")
 
+    def test_delete_stays_inside_data_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = Path(d) / "data"
+            (data / "benni.tech").mkdir(parents=True)
+            cfg = mock.Mock(paths={"data_dir": str(data)})
+            for bad in ("..", ".", "", "/", "benni.tech/..", "../data"):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(cli.cmd_delete(cfg, mock.Mock(domain=bad)), 2, bad)
+            self.assertTrue((data / "benni.tech").is_dir())
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.cmd_delete(cfg, mock.Mock(domain="Benni.Tech")), 0)
+            self.assertFalse((data / "benni.tech").exists())
+            self.assertTrue(data.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()
